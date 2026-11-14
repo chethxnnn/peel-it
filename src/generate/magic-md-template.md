@@ -48,9 +48,9 @@ is your lane. **Print your status line (formats below) as the first line of your
      → **Lane A− (MANUAL TERMINAL)** - same terminal, REA's method executed by hand (§3.2).
      Status line: `PEEL STATUS · Lane A− · REA unavailable (<reason>) · manual terminal analysis`
 3. **No terminal.** Do you have a **code interpreter / file-analysis sandbox** AND can the
-   user upload files to this chat (the Peel It Evidence Pack `.zip`)?
+   user upload files to this chat (the Peel It Evidence Pack: the evidence JSON and screenshot files)?
    - YES to both → **Lane B+ (SANDBOX ANALYST)** - you cannot install REA, but you can
-     *compute*: unzip the pack in your sandbox and run the §0.1 recipes for real (§3.3).
+     *compute*: load the pack's evidence JSON as structured data in your sandbox and run the §0.1 analysis over it for real (§3.3).
      Status line: `PEEL STATUS · Lane B+ · sandbox analysis of uploaded Evidence Pack · no installs`
    - NO → **Lane B (EMBEDDED METHOD)** - pure reasoning over the evidence embedded in
      this file, using §0.1 as your investigation method (§3.4). If you have web browsing,
@@ -345,13 +345,13 @@ from bundle text · per-row excerpts ≤ 200 chars · search boundaries for nega
 4. Proceed to §4/§5 with tags earned from excerpts you actually saw.
 
 ### 3.3 Lane B+ - sandbox analyst (no terminal, but you can compute)
-1. Ask the user to upload the **Peel It Evidence Pack** (the `.zip` offered beside this
-   file: bundles + HAR + screenshot + this MD). If they cannot, drop to Lane B and
-   print the new status line.
-2. In your sandbox: unzip; list contents with sizes (this is your summary-first
-   overview, REA-2); run the REA-5 tables as text searches across the extracted
-   bundles (Python/`grep`-equivalent in the sandbox); open the HAR as structured data
-   and index requests by origin/path.
+1. Ask the user to upload the **Peel It Evidence Pack** (the `peel-evidence` JSON
+   and `peel-screenshot` PNG offered beside this MD in the Peel It panel). If they
+   cannot, drop to Lane B and print the new status line.
+2. In your sandbox: load the evidence JSON as structured data (this is your
+   summary-first overview, REA-2); index its network entries by origin and path;
+   work the recipe results (section 2.8) and the DOM digest (section 2.3) as data,
+   not prose; cross-check every claim against the screenshot and section 2.2.
 3. You are performing REA's method computationally - the tags you may use are the same
    as A−, because your claims stand on excerpts you actually retrieved. Screenshot:
    describe only what is visible in it; pair every visual claim with §2.2.
@@ -444,7 +444,7 @@ it, and say why it grew. Modify in place over creating parallels.
 | Where the user pastes/drops this file | Lane | What happens |
 |---|---|---|
 | Claude Code · Cursor · Codex · Antigravity · Gemini CLI (terminal agents) | **A** (or A−) | Full run: REA installs if missing, real investigation, build if asked |
-| ChatGPT / Claude / Gemini **with code interpreter + Evidence Pack upload** | **B+** | Real computation on the actual bundles in the sandbox - no installs, genuine grep-grade findings |
+| ChatGPT / Claude / Gemini **with code interpreter + Evidence Pack upload** | **B+** | Real computation over the captured evidence JSON in the sandbox - no installs, data-grade findings |
 | ChatGPT / Claude / Gemini plain chat, **incl. mobile apps** | **B** | Embedded REA method over embedded evidence (+ browsing fetches where available); honest Unknowns for what evidence can't reach |
 | Any text-only model, offline | **B (degraded)** | §2 evidence only; verdict + mechanism-from-evidence; Unknowns grow - and are labelled as lane-caused |
 

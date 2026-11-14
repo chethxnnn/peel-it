@@ -51,7 +51,7 @@ dismisses itself exactly as if you had pressed Esc, and the capture
 continues headlessly in the page's content script, handing to the
 service worker as usual. Nothing about the pipeline lingers on the
 page: all progress and the result live in the side panel (see
-"Test the side panel" below). Three files download:
+"Test the side panel" below). One file downloads:
 
 - `<host>_<component>_<QUESTION>.md` - **the Magic MD itself**, the
   primary artifact (for example
@@ -63,22 +63,22 @@ page: all progress and the result live in the side panel (see
   key names with token-shaped segments masked, 2.8 recipe results
   with found excerpts and bounded negatives). No `{{...}}` slot
   should remain unresolved.
-- `peel-evidence-<timestamp>.json` - the full Evidence object the MD
-  was generated from.
-- `peel-screenshot-<timestamp>.png` - the screenshot crop of your
-  selection (absent if the screenshot stage failed; the evidence JSON
-  says so in its `warnings`).
 
-Together, the evidence JSON and the screenshot are the Evidence Pack
-the MD refers to. Since v0.4.1 only the MD itself downloads
-automatically (one peel, one file); the pack is delivered on demand
-by the side panel's "Download evidence pack" button.
+The other two artifacts stay in the session job record, one click
+away in the panel: `peel-evidence-<timestamp>.json` (the full
+Evidence object the MD was generated from) and
+`peel-screenshot-<timestamp>.png` (the screenshot crop of your
+selection). Together they are the Evidence Pack the MD refers to,
+delivered by the panel's "Download evidence pack" button - one peel,
+one automatic download (since v0.4.1).
 Dismiss the overlay with **Esc** or a click outside the selection.
 
 ### Test the side panel
 
-Open the panel (click the **Peel It** toolbar icon's panel affordance,
-or the side-panel icon in Chrome's toolbar) and then:
+Open the panel three ways: it tries to open by itself the moment a
+capture starts; or right-click the **Peel It** toolbar icon and
+choose **Open Peel It panel**; or use Chrome's own side panel button
+in the toolbar and pick Peel It. Then:
 
 1. Run a capture on any page: drag, then click **Peel it**. The box
    vanishes from the page immediately - nothing stays behind on the

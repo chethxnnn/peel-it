@@ -49,6 +49,7 @@ import {
  */
 
 const MENU_ID = 'peel-it-capture';
+const PANEL_MENU_ID = 'peel-it-open-panel';
 const TOGGLE_MESSAGE: ToggleOverlayMessage = { type: 'peel:toggle' };
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -57,7 +58,27 @@ chrome.runtime.onInstalled.addListener(() => {
     title: 'Capture with Peel It',
     contexts: ['page', 'selection', 'image', 'link'],
   });
+  // The panel's explicit door: right-click the toolbar icon. (The
+  // icon's left-click starts a peel, and Chrome's own side panel
+  // button in the toolbar lists Peel It too.)
+  chrome.contextMenus.create({
+    id: PANEL_MENU_ID,
+    title: 'Open Peel It panel',
+    contexts: ['action'],
+  });
 });
+
+/** Best-effort panel open. chrome.sidePanel.open needs a user-gesture
+ * context; callers that lack one simply no-op. */
+async function openPanel(tabId: number | undefined): Promise<void> {
+  if (tabId === undefined) return;
+  try {
+    await chrome.sidePanel.open({ tabId });
+  } catch {
+    // No gesture context or panel unavailable: the other doors
+    // (toolbar side panel button, icon right-click menu) still work.
+  }
+}
 
 async function toggleOverlayOnTab(tabId: number): Promise<void> {
   try {
@@ -93,6 +114,9 @@ chrome.commands.onCommand.addListener((command) => {
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === MENU_ID && tab?.id !== undefined) {
     void toggleOverlayOnTab(tab.id);
+  }
+  if (info.menuItemId === PANEL_MENU_ID) {
+    void openPanel(tab?.id);
   }
 });
 
@@ -382,6 +406,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (isJobStartedMessage(message)) {
     void handleJobStarted(message).then(sendResponse);
+    // The user's click on Peel it is the gesture: try to surface the
+    // panel right as writing begins. If Chrome does not honour the
+    // gesture through the message hop, this no-ops and the panel's
+    // other doors apply.
+    void openPanel(sender.tab?.id);
     return true;
   }
   if (isJobFailedMessage(message)) {
