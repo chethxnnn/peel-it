@@ -89,3 +89,19 @@ describe('relatedTokens (v0.6.3)', () => {
     expect(tokens).not.toContain('glow');
   });
 });
+
+describe('relatedTokens (v0.6.5)', () => {
+  it('excludes ancestor scoping stamps and takes identity from the tag', async () => {
+    const { relatedTokens } = await import('../src/capture/dom-digest');
+    const tokens = relatedTokens({
+      id: '',
+      tagName: 'YT-SEARCHBOX',
+      classList: ['ytSearchboxComponentHost', 'ytd-masthead', 'style-scope'],
+      parentElement: { tagName: 'YTD-MASTHEAD', parentElement: null },
+    });
+    expect(tokens).toContain('searchbox');
+    expect(tokens).toContain('ytsearchboxcomponenthost');
+    expect(tokens).not.toContain('ytd-masthead');
+    expect(tokens).not.toContain('style-scope');
+  });
+});

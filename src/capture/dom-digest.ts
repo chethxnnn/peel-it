@@ -273,10 +273,15 @@ export function relatedMatch(facts: RelatedFacts, tokens: string[]): boolean {
  * "relative" (found live 15 Nov 2026).
  */
 const RELATED_STOPWORDS = new Set([
-  'style', 'scope', 'content', 'contents', 'container', 'wrapper',
-  'element', 'component', 'renderer', 'manager', 'items', 'inner',
-  'outer', 'main', 'body', 'header', 'footer',
+  'style', 'scope', 'style-scope', 'content', 'contents', 'container',
+  'wrapper', 'element', 'component', 'renderer', 'manager', 'items',
+  'inner', 'outer', 'main', 'body', 'header', 'footer',
 ]);
+
+interface AncestorLike {
+  tagName: string;
+  parentElement: AncestorLike | null;
+}
 
 /**
  * Distinctive name fragments of the component root, for matching.
@@ -285,9 +290,35 @@ const RELATED_STOPWORDS = new Set([
  * vote, and concealed masthead chrome collided with them in the
  * second live re-peel. Descendants are the component's contents,
  * not its name.
+ *
+ * v0.6.5 refines "own name" once more, from a live miss: YouTube
+ * stamps a style-scoping class naming the PARENT component onto
+ * its children, so <yt-searchbox> carries the class "ytd-masthead"
+ * (its parent), and every concealed masthead node matched it. Own
+ * name therefore means: the id, the tag name when it is a custom
+ * element, and classes EXCLUDING any class that equals an
+ * ancestor's tag name (a scoping stamp, not an identity).
  */
-export function relatedTokens(rootEl: { id: string; classList: Iterable<string> }): string[] {
-  const raw = [rootEl.id, ...[...rootEl.classList]];
+export function relatedTokens(rootEl: {
+  id: string;
+  tagName?: string;
+  classList: Iterable<string>;
+  parentElement?: AncestorLike | null;
+}): string[] {
+  const ancestorTags = new Set<string>();
+  let node = rootEl.parentElement ?? null;
+  for (let depth = 0; node && depth < 12; depth += 1) {
+    ancestorTags.add(node.tagName.toLowerCase());
+    node = node.parentElement;
+  }
+  const tag =
+    rootEl.tagName && rootEl.tagName.includes('-')
+      ? rootEl.tagName.toLowerCase()
+      : '';
+  const ownClasses = [...rootEl.classList].filter(
+    (cls) => !ancestorTags.has(cls.toLowerCase()),
+  );
+  const raw = [rootEl.id, tag, ...ownClasses];
   const tokens = new Set<string>();
   for (const value of raw) {
     for (const fragment of value.toLowerCase().split(/[^a-z0-9]+/)) {
