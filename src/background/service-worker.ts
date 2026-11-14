@@ -664,25 +664,34 @@ async function handleDeepStop(jobId: string): Promise<DeepStartStopResponse> {
       childIds,
       note: job.evidence.note,
     });
-    // Endpoint-aware relevance (v0.5.3, from the first live Deep
-    // Watch audit): a call to an API origin the static capture
-    // already extracted from the bundles counts as component-relevant
-    // even when no component token appears in the call itself - the
-    // address-suggestion endpoint being the case that matters.
+    // Endpoint-aware relevance, precision-first (v0.5.4): trusted
+    // hosts are (a) origins the page was OBSERVED calling during the
+    // static capture and (b) the host named in a found
+    // suggestion-endpoint recipe's excerpt. Matching is hostname
+    // EXACT, never substring: v0.5.3's substring tokens over
+    // bundle-extracted origins matched ads and telemetry hosts and
+    // produced five false "matched" calls in the second live audit.
+    const relevantHosts: string[] = [];
+    for (const origin of job.evidence.networkSummary.apiOrigins) {
+      try {
+        relevantHosts.push(new URL(origin).hostname.toLowerCase());
+      } catch {
+        // Not a URL: skip.
+      }
+    }
     const report = job.evidence.recipeReport;
-    if (report) {
-      for (const origin of report.apiOrigins) {
+    const endpointRow = report?.results.find(
+      (r) => r.recipeId === 'component:suggestion-endpoint' && r.status === 'found',
+    );
+    if (endpointRow?.excerpt) {
+      const urlMatch = /https?:\/\/[A-Za-z0-9.-]+/.exec(endpointRow.excerpt);
+      if (urlMatch) {
         try {
-          const firstLabel = new URL(origin).hostname.split('.')[0] ?? '';
-          if (firstLabel.length >= 6) tokens.push(firstLabel);
+          relevantHosts.push(new URL(urlMatch[0]).hostname.toLowerCase());
         } catch {
-          // Not a URL: skip.
+          // Excerpt URL unparsable: skip.
         }
       }
-      const endpointFound = report.results.some(
-        (r) => r.recipeId === 'component:suggestion-endpoint' && r.status === 'found',
-      );
-      if (endpointFound) tokens.push('addresssuggest', 'suggest');
     }
 
     const armStartMs = Date.parse(arm.startedAt);
@@ -703,6 +712,7 @@ async function handleDeepStop(jobId: string): Promise<DeepStartStopResponse> {
       raw,
       baseline,
       tokens,
+      relevantHosts,
       capped: false,
     });
     const interactions = summarizeInteractions(

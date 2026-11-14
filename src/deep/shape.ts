@@ -68,6 +68,11 @@ export function shapeStack(raw: string | undefined): string | null {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.startsWith('at ') || line.includes('://'))
+    // The recorder's own wrapper frames lead every stack it captures;
+    // they are our plumbing, not the page's caller. Drop them so the
+    // "called from" line starts at the page code that made the call
+    // (v0.5.4, from the second live Deep Watch audit).
+    .filter((line) => !line.includes('chrome-extension://'))
     .slice(0, STACK_FRAMES)
     .map((line) => scrubTokenLike(line.replace(/^at\s+/, '')).slice(0, 160));
   return frames.length > 0 ? frames.join(' <- ') : null;
@@ -99,7 +104,33 @@ export function componentTokens(input: {
   return [...seen];
 }
 
-function isRelevant(call: { url: string; requestBody: string | null; responseBody: string | null; stackTop: string | null }, tokens: string[]): boolean {
+function hostnameOf(url: string): string | null {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Relevance, precision-first (v0.5.4): a call counts as
+ * component-relevant when a component token appears in its URL,
+ * bodies or stack, OR when its hostname exactly equals a trusted
+ * endpoint host (an origin the page was observed calling, or the
+ * host named by a found endpoint recipe). Substring matching against
+ * bundle-extracted origins is banned here: v0.5.3 fed every extracted
+ * origin's first label in as a token, and ads/telemetry hosts
+ * (pagead2, unagi) matched, producing five false "matched" calls in
+ * the second live audit. A missed match is an honest negative; a
+ * false match is a lie in the evidence.
+ */
+function isRelevant(
+  call: { url: string; requestBody: string | null; responseBody: string | null; stackTop: string | null },
+  tokens: string[],
+  relevantHosts: string[],
+): boolean {
+  const host = hostnameOf(call.url);
+  if (host !== null && relevantHosts.includes(host)) return true;
   if (tokens.length === 0) return false;
   const haystack = `${call.url}\n${call.requestBody ?? ''}\n${call.responseBody ?? ''}\n${call.stackTop ?? ''}`.toLowerCase();
   return tokens.some((token) => haystack.includes(token));
@@ -125,8 +156,11 @@ export function shapeDeepRecords(input: {
   raw: RawDeepRecord[];
   baseline: BaselineEntry[];
   tokens: string[];
+  /** Trusted endpoint hostnames for exact-match relevance (v0.5.4). */
+  relevantHosts?: string[];
   capped: boolean;
 }): ShapedDeep {
+  const relevantHosts = (input.relevantHosts ?? []).map((h) => h.toLowerCase());
   const calls: DeepCall[] = [];
   const events: DeepEvent[] = [];
   let installedAtMs: number | null = null;
@@ -162,7 +196,7 @@ export function shapeDeepRecords(input: {
           atMs,
           relevant: false,
         };
-        call.relevant = isRelevant(call, input.tokens);
+        call.relevant = isRelevant(call, input.tokens, relevantHosts);
         calls.push(call);
         break;
       }
@@ -212,7 +246,7 @@ export function shapeDeepRecords(input: {
       atMs: leftover.atMs ?? 0,
       relevant: false,
     };
-    call.relevant = isRelevant(call, input.tokens);
+    call.relevant = isRelevant(call, input.tokens, relevantHosts);
     calls.push(call);
   }
 

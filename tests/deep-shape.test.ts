@@ -182,3 +182,63 @@ describe('shapeDeepRecords v0.5.3', () => {
     expect(shaped.calls[0]?.relevant).toBe(true);
   });
 });
+
+describe('shapeDeepRecords v0.5.4 relevance precision', () => {
+  const adsCall = {
+    kind: 'fetch' as const,
+    atMs: 100,
+    method: 'HEAD',
+    url: 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js',
+    status: 0,
+    durationMs: 700,
+    requestBody: null,
+    responseBody: null,
+    stack: 'at y (chrome-extension://abc123/assets/recorder-main.ts-x.js:1:419)\nat fetchWrapper (https://m.media-amazon.com/images/I/pack.js:1:50)',
+  };
+
+  it('does NOT mark ads/telemetry calls relevant via bundle-origin substrings', () => {
+    const shaped = shapeDeepRecords({
+      raw: [adsCall],
+      baseline: [],
+      tokens: ['glow-ingress-block'],
+      relevantHosts: ['addresssuggest-eu.amazon.com'],
+      capped: false,
+    });
+    expect(shaped.calls[0]?.relevant).toBe(false);
+    expect(shaped.calls.filter((c) => c.relevant)).toHaveLength(0);
+  });
+
+  it('marks a call relevant on exact hostname match with a trusted host', () => {
+    const shaped = shapeDeepRecords({
+      raw: [
+        {
+          kind: 'fetch',
+          atMs: 50,
+          method: 'GET',
+          url: 'https://addresssuggest-eu.amazon.com/v1/lookup/places?q=5600',
+          status: 200,
+          durationMs: 90,
+          requestBody: null,
+          responseBody: '{"places":[]}',
+          stack: '',
+        },
+      ],
+      baseline: [],
+      tokens: ['glow-ingress-block'],
+      relevantHosts: ['addresssuggest-eu.amazon.com'],
+      capped: false,
+    });
+    expect(shaped.calls[0]?.relevant).toBe(true);
+  });
+
+  it('strips the recorder own frames from stackTop', () => {
+    const shaped = shapeDeepRecords({
+      raw: [adsCall],
+      baseline: [],
+      tokens: [],
+      capped: false,
+    });
+    expect(shaped.calls[0]?.stackTop).not.toContain('chrome-extension://');
+    expect(shaped.calls[0]?.stackTop).toContain('fetchWrapper');
+  });
+});
