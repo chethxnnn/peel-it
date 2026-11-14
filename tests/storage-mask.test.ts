@@ -50,3 +50,22 @@ describe('maskStorageKey', () => {
     expect(maskStorageKey('csa-ctoken-C40Q...')).toBe('csa-ctoken-C40Q...');
   });
 });
+
+// Bare-token keys: the Step 3 sample audit found sessionStorage keys
+// that ARE identifiers with no name part at all (a bare 20-char token,
+// and 20-char uppercase id keys). Separator-based rules missed them.
+describe('maskStorageKey bare-token keys', () => {
+  it('masks a bare 20-char token used as the whole key', () => {
+    expect(maskStorageKey('X9K2MZZ8QRSTUV4WXYZ1')).toBe('X9K2...');
+  });
+
+  it('masks a 20-char uppercase id key', () => {
+    expect(maskStorageKey('14Z9GSN3QN964EYYJW6Z')).toBe('14Z9...');
+  });
+
+  it('leaves short and descriptive keys alone', () => {
+    expect(maskStorageKey('csm-bf')).toBe('csm-bf');
+    expect(maskStorageKey('eelsts')).toBe('eelsts');
+    expect(maskStorageKey('shopping-cart-items')).toBe('shopping-cart-items');
+  });
+});

@@ -27,8 +27,40 @@ function looksHighEntropy(run: string): boolean {
   return /[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run);
 }
 
-export function redactSecrets(text: string): string {
+const TOKEN_RUN_PATTERN = /[A-Za-z0-9]{16,}/g;
+const DASHED_ID_PATTERN = /\b\d{3,}-\d{4,}-\d{4,}(?:-\d+)?\b/g;
+
+/**
+ * Scrub identifier-shaped runs out of free text (URLs, paths, excerpts).
+ *
+ * Lesson from the first live capture audit (14 Nov 2026): stripping
+ * query strings is NOT enough. Amazon embeds its session token inside
+ * the URL PATH of telemetry beacons (fls-eu.../batch/...:<token>$...)
+ * and uses dashed numeric ids (order/session shape 123-1234567-1234567)
+ * as path segments. Anything pasted into a chat tool from the MD must
+ * not carry live identifiers, so:
+ *   - an alphanumeric run of 16+ chars that contains a digit AND an
+ *     uppercase letter (or is 24+ chars with a digit) is an id, not a
+ *     word: it is cut to its first 4 characters plus "...".
+ *   - dashed numeric id shapes are replaced with "[id]".
+ * Ordinary words and identifiers survive: they are either shorter,
+ * digit-free, or lowercase-only.
+ */
+export function scrubTokenLike(text: string): string {
   return text
+    .replace(TOKEN_RUN_PATTERN, (run) => {
+      const hasDigit = /\d/.test(run);
+      const hasUpper = /[A-Z]/.test(run);
+      if (hasDigit && (hasUpper || run.length >= 24)) {
+        return `${run.slice(0, 4)}...`;
+      }
+      return run;
+    })
+    .replace(DASHED_ID_PATTERN, '[id]');
+}
+
+export function redactSecrets(text: string): string {
+  const withoutSecrets = text
     .replace(JWT_PATTERN, '[redacted:jwt]')
     .replace(BEARER_PATTERN, 'Bearer [redacted]')
     .replace(
@@ -40,4 +72,5 @@ export function redactSecrets(text: string): string {
     .replace(LONG_BASE64_PATTERN, (run) =>
       looksHighEntropy(run) ? '[redacted:base64]' : run,
     );
+  return scrubTokenLike(withoutSecrets);
 }

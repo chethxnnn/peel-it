@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { redactSecrets } from '../src/capture/redact';
+import { redactSecrets, scrubTokenLike } from '../src/capture/redact';
 
 const JWT =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c';
@@ -43,5 +43,36 @@ describe('redactSecrets', () => {
     expect(out).toContain('supabase.co');
     expect(out).toContain('createClient');
     expect(out).not.toContain(JWT);
+  });
+});
+
+// Regression suite for the Step 3 sample audit (14 Nov 2026): Amazon
+// embeds its session token INSIDE telemetry URL paths and uses dashed
+// numeric ids as path segments. Query stripping alone did not stop
+// those from reaching the generated MD. Fixtures are synthetic
+// lookalikes, never real captured identifiers.
+describe('scrubTokenLike', () => {
+  it('masks a token embedded in a URL path (Amazon telemetry shape)', () => {
+    const url =
+      'https://fls-eu.example.com/1/batch/1/OP/A21TJRUUN4KGV:522-2166722-6037931:X9K2MZZ8QRSTUV4WXYZ1$uedata=s:abc';
+    const out = scrubTokenLike(url);
+    expect(out).not.toContain('X9K2MZZ8QRSTUV4WXYZ1');
+    expect(out).not.toContain('522-2166722-6037931');
+    expect(out).toContain('X9K2...');
+    expect(out).toContain('[id]');
+  });
+
+  it('leaves ordinary paths and identifiers untouched', () => {
+    expect(scrubTokenLike('/images/I/61xJcNKKLXL.js')).toBe('/images/I/61xJcNKKLXL.js');
+    expect(scrubTokenLike('/gp/search/ref=sr_1_2')).toBe('/gp/search/ref=sr_1_2');
+    expect(scrubTokenLike('internationalizationHelpers')).toBe(
+      'internationalizationHelpers',
+    );
+  });
+
+  it('redactSecrets also scrubs token-like runs', () => {
+    expect(redactSecrets('beacon X9K2MZZ8QRSTUV4WXYZ1 sent')).not.toContain(
+      'X9K2MZZ8QRSTUV4WXYZ1',
+    );
   });
 });

@@ -24,6 +24,8 @@ function hasLetterAndDigit(text: string): boolean {
   return /[A-Za-z]/.test(text) && /[0-9]/.test(text);
 }
 
+const MIN_BARE_TOKEN_CHARS = 16;
+
 export function maskStorageKey(key: string): string {
   if (key.includes('...')) return key;
 
@@ -33,6 +35,18 @@ export function maskStorageKey(key: string): string {
     key.length >= MIN_WHOLE_KEY_CHARS &&
     ALNUM_SEGMENT.test(key) &&
     hasLetterAndDigit(key)
+  ) {
+    return `${key.slice(0, 4)}...`;
+  }
+
+  // The whole key is a single separator-free token of 16+ chars with a
+  // digit and an uppercase letter: an id used AS the key name (Amazon
+  // session tokens and its 20-char id keys appear exactly like this).
+  if (
+    key.length >= MIN_BARE_TOKEN_CHARS &&
+    ALNUM_SEGMENT.test(key) &&
+    hasLetterAndDigit(key) &&
+    /[A-Z]/.test(key)
   ) {
     return `${key.slice(0, 4)}...`;
   }

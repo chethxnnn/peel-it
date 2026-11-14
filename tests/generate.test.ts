@@ -315,3 +315,30 @@ describe('magicMdFileName', () => {
     expect(magicMdFileName(other).startsWith('example.com_')).toBe(true);
   });
 });
+
+// Privacy regression (Step 3 sample audit): a network entry whose PATH
+// carries a session token must be scrubbed in the generated MD, even
+// when the evidence predates capture-time scrubbing.
+describe('generateMagicMd privacy scrub', () => {
+  it('scrubs token-bearing network paths in section 2.6', () => {
+    const dirty: Evidence = {
+      ...fixture,
+      networkSummary: {
+        ...fixture.networkSummary,
+        entries: [
+          {
+            origin: 'https://fls-eu.example.com',
+            path: '/1/batch/1/OP/A21TJRUUN4KGV:522-2166722-6037931:X9K2MZZ8QRSTUV4WXYZ1$uedata=s:abc',
+            initiatorType: 'fetch',
+            durationMs: 999,
+            transferSizeBytes: null,
+          },
+        ],
+      },
+    };
+    const { markdown } = generateMagicMd(dirty);
+    expect(markdown).not.toContain('X9K2MZZ8QRSTUV4WXYZ1');
+    expect(markdown).not.toContain('522-2166722-6037931');
+    expect(markdown).toContain('X9K2...');
+  });
+});

@@ -4,6 +4,7 @@ import type {
   RecipeResult,
 } from '../shared/evidence';
 import { maskStorageKey } from '../capture/storage-mask';
+import { scrubTokenLike } from '../capture/redact';
 import templateRaw from './magic-md-template.md?raw';
 
 /**
@@ -207,7 +208,7 @@ function renderScriptInventory(evidence: Evidence): string {
         resource.transferSizeBytes !== null
           ? `${resource.transferSizeBytes} bytes`
           : 'size not reported by resource timing';
-      lines.push(`- ${resource.url} - ${resource.kind} - ${size}`);
+      lines.push(`- ${scrubTokenLike(resource.url)} - ${resource.kind} - ${size}`);
     }
   } else {
     lines.push('External resources: none recorded for this page.');
@@ -248,7 +249,7 @@ function renderNetworkSummary(evidence: Evidence): string {
         ? `${entry.transferSizeBytes} bytes`
         : 'size not reported';
     lines.push(
-      `- ${entry.origin}${entry.path} - ${entry.initiatorType} - ${entry.durationMs} ms - ${size}`,
+      `- ${entry.origin}${scrubTokenLike(entry.path)} - ${entry.initiatorType} - ${entry.durationMs} ms - ${size}`,
     );
   }
   if (top.length === 0) {

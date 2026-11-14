@@ -4,6 +4,7 @@ import type {
   StorageHints,
 } from '../shared/evidence';
 import { maskStorageKey } from './storage-mask';
+import { scrubTokenLike } from './redact';
 
 /**
  * Pipeline steps C5, C6 and C7: the page-level collectors. Everything
@@ -49,7 +50,7 @@ export function collectScriptInventory(): ScriptInventory {
   for (const script of document.scripts) {
     if (script.src !== '') {
       resources.push({
-        url: script.src,
+        url: scrubTokenLike(script.src),
         kind: 'script',
         transferSizeBytes: sizes.get(script.src) ?? null,
       });
@@ -61,7 +62,7 @@ export function collectScriptInventory(): ScriptInventory {
     const href = (link as HTMLLinkElement).href;
     if (href !== '') {
       resources.push({
-        url: href,
+        url: scrubTokenLike(href),
         kind: 'stylesheet',
         transferSizeBytes: sizes.get(href) ?? null,
       });
@@ -93,11 +94,12 @@ export function collectNetworkSummary(): NetworkSummary {
     } catch {
       continue;
     }
-    // Path only: the query string never leaves this function, so
-    // tokens and ids riding in URLs cannot leak into the evidence.
+    // Path only: the query string never leaves this function. The path
+    // itself is also scrubbed, because some sites (Amazon telemetry
+    // beacons) embed session tokens and dashed ids INSIDE the path.
     entries.push({
       origin: url.origin,
-      path: url.pathname,
+      path: scrubTokenLike(url.pathname),
       initiatorType: timing.initiatorType,
       durationMs: Math.round(timing.duration),
       transferSizeBytes: timing.transferSize > 0 ? timing.transferSize : null,
