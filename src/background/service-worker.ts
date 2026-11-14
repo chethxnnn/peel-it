@@ -458,7 +458,27 @@ async function anyArm(): Promise<DeepArm | null> {
 
 // webRequest baseline listeners: registered once, active only while
 // an arm exists for the tab. Observation only (no blocking).
-chrome.webRequest.onBeforeRequest.addListener(
+//
+// CAPABILITY GUARD (v0.5.1 hotfix): on some Chrome builds/profiles
+// chrome.webRequest evaluates to undefined inside the service worker
+// even with the permission declared, and a top-level read of
+// chrome.webRequest.onBeforeRequest then throws during module
+// evaluation, taking the whole worker (and every other listener)
+// down with it. The baseline is an enhancement, never a reason to
+// kill the extension: registration is guarded, and Deep Watch
+// reports the baseline as unavailable in its coverage note when the
+// API is absent.
+export function isWebRequestAvailable(): boolean {
+  return (
+    typeof chrome !== 'undefined' &&
+    typeof chrome.webRequest === 'object' &&
+    chrome.webRequest !== null &&
+    typeof chrome.webRequest.onBeforeRequest?.addListener === 'function'
+  );
+}
+
+if (isWebRequestAvailable()) {
+  chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (details.tabId < 0) return;
     void armForTab(details.tabId).then((arm) => {
@@ -478,21 +498,22 @@ chrome.webRequest.onBeforeRequest.addListener(
   },
   { urls: ['<all_urls>'] },
 );
-chrome.webRequest.onCompleted.addListener(
-  (details) => {
-    if (details.tabId < 0) return;
-    const entry = baselineByTab.get(String(details.tabId))?.get(details.requestId);
-    if (entry) entry.status = details.statusCode;
-  },
-  { urls: ['<all_urls>'] },
-);
-chrome.webRequest.onErrorOccurred.addListener(
-  (details) => {
-    if (details.tabId < 0) return;
-    baselineByTab.get(String(details.tabId))?.delete(details.requestId);
-  },
-  { urls: ['<all_urls>'] },
-);
+  chrome.webRequest.onCompleted.addListener(
+    (details) => {
+      if (details.tabId < 0) return;
+      const entry = baselineByTab.get(String(details.tabId))?.get(details.requestId);
+      if (entry) entry.status = details.statusCode;
+    },
+    { urls: ['<all_urls>'] },
+  );
+  chrome.webRequest.onErrorOccurred.addListener(
+    (details) => {
+      if (details.tabId < 0) return;
+      baselineByTab.get(String(details.tabId))?.delete(details.requestId);
+    },
+    { urls: ['<all_urls>'] },
+  );
+}
 
 /** Built paths of the never-matching manifest entries (boot + recorder). */
 function deepScriptPaths(): { boot: string; recorder: string } | null {
@@ -669,7 +690,9 @@ async function handleDeepStop(jobId: string): Promise<DeepStartStopResponse> {
     const deepWatch: DeepWatch = {
       startedAt: arm.startedAt,
       endedAt: new Date().toISOString(),
-      instrumentedChannels: ['fetch', 'xhr', 'websocket', 'geolocation', 'webrequest'],
+      instrumentedChannels: isWebRequestAvailable()
+        ? ['fetch', 'xhr', 'websocket', 'geolocation', 'webrequest']
+        : ['fetch', 'xhr', 'websocket', 'geolocation'], // webRequest API unavailable in this browser profile (see v0.5.1 guard)
       coveredPageLoad: arm.reloaded && harvested,
       coverageNote: harvested
         ? 'Deep Watch was armed before a page reload, so load-time and interaction-time calls are both in scope. Page-world records (fetch, XHR, WebSocket, geolocation) are page-grade observations; the webRequest rows are extension-grade. Absence of a call means it did not pass through an instrumented channel during the watch window - it is not proof the page never makes it.'
