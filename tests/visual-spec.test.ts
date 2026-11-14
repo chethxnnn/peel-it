@@ -224,3 +224,29 @@ describe('buildVisualSpec media section (v0.6.1)', () => {
     expect(spec).toContain('https://i.ytimg.com/vi/abc123/hqdefault.jpg');
   });
 });
+
+describe('link target scrubbing (v0.6.6)', () => {
+  it('prints origin + path only for an ad click URL', async () => {
+    const { buildVisualSpec } = await import('../src/capture/visual-spec');
+    const spec = buildVisualSpec({
+      selection: { x: 0, y: 0, width: 800, height: 600 },
+      viewport: { width: 800, height: 600 },
+      totalIntersecting: 1,
+      context: { landmarks: [], headingAbove: null, pageTitle: 't' },
+      elements: [
+        {
+          tag: 'a', id: '', classes: [], text: 'Ad',
+          rect: { x: 0, y: 0, w: 100, h: 40 },
+          fontSize: 14, fontWeight: 400, fontFamily: 'Roboto',
+          color: '#000000', background: 'transparent',
+          padding: '', borderRadius: '', boxShadow: '', opacity: '',
+          cursor: 'pointer', href: 'https://www.googleadservices.com/pagead/aclk?sa=L&gclid=SECRETCLICKID&x=1',
+          sprite: null,
+        },
+      ] as never,
+    });
+    expect(spec).toContain('links to https://www.googleadservices.com/pagead/aclk');
+    expect(spec).not.toContain('gclid');
+    expect(spec).not.toContain('SECRETCLICKID');
+  });
+});

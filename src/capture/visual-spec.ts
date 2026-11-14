@@ -189,7 +189,12 @@ function describeElement(el: MeasuredElement): string {
       parts.push(`on ${colorToHex(el.backgroundColor)}`);
     }
   }
-  if (el.href !== null) parts.push(`links to ${el.href}`);
+  // Link targets obey the same URL discipline as everything else
+  // in the file: origin + path, query values withheld. A live
+  // YouTube capture (15 Nov 2026) printed a full Google Ads click
+  // URL here, gclid and all - a click identifier tied to the
+  // user's ad session - because this one line skipped the scrub.
+  if (el.href !== null) parts.push(`links to ${scrubImageUrl(el.href)}`);
   if (el.sprite !== null) parts.push(spriteText(el.sprite));
   return `- ${parts.join(' - ')}`;
 }

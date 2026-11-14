@@ -359,8 +359,16 @@ function collectRelatedNodes(rootEl: Element): DomDigestNode[] {
   const tokens = relatedTokens(rootEl);
   const referenced = referencedIds(rootEl);
   const found: DomDigestNode[] = [];
+  const seenSignatures = new Set<string>();
   for (const el of document.querySelectorAll('body *')) {
     if (found.length >= RELATED_MAX_NODES) break;
+    // One entry per node signature: a grid of sibling cards carries
+    // the same concealed helper in every card, and listing it six
+    // times (live capture, 15 Nov 2026) taught the reader nothing
+    // beyond the first.
+    const signature = `${el.tagName}|${el.id}|${[...el.classList].join(' ')}`;
+    if (seenSignatures.has(signature)) continue;
+    seenSignatures.add(signature);
     // TEMPLATE is skipped for the digest itself but is a prime
     // related-node candidate: parked markup is what templates are.
     if (el.id === 'peel-it-overlay-host') continue;
