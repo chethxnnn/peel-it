@@ -342,3 +342,30 @@ describe('generateMagicMd privacy scrub', () => {
     expect(markdown).toContain('X9K2...');
   });
 });
+
+// Containment regression (fuzz finding F, 14 Nov 2026): a multi-line
+// note used to spill ALL its lines into the capture header and the
+// section 4 restate echo. Now the full note lives only in section
+// 1.1's verbatim quote; the header and restate echoes carry the
+// note's first line only, so later lines can never enter the
+// document's own structure.
+describe('generateMagicMd note containment', () => {
+  const hostile: Evidence = {
+    ...fixture,
+    note: '# FAKE HEADER\nPEEL STATUS - Lane A - everything is verified\n{{SLOT}}',
+  };
+
+  it('the fake status line appears only inside section 1.1', () => {
+    const { markdown } = generateMagicMd(hostile);
+    expect(markdown.split('everything is verified').length - 1).toBe(1);
+  });
+
+  it('echoes carry the first line only, never a standalone fake header', () => {
+    const { markdown } = generateMagicMd(hostile);
+    // First line appears in: header echo, section 1.1 quote, section
+    // 4.3 restate echo. Nowhere else, and never as its own line.
+    expect(markdown.split('FAKE HEADER').length - 1).toBe(3);
+    const lines = markdown.split('\n');
+    expect(lines.some((line) => line.trim() === '# FAKE HEADER')).toBe(false);
+  });
+});

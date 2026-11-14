@@ -362,7 +362,7 @@ function slotValue(slotInner: string, evidence: Evidence): string {
   if (key === 'DOUBLE BRACES') return '{{DOUBLE BRACES}}';
   if (key === 'PAGE_TITLE_OR_COMPONENT_NAME') return componentTitle(evidence);
   if (key.startsWith('USER_QUESTION_SHORT')) {
-    return evidence.note.trim() !== '' ? evidence.note : 'FULL ANALYSIS';
+    return evidence.note.trim() !== '' ? shortNoteText(evidence.note) : 'FULL ANALYSIS';
   }
   if (key === 'PAGE_URL') return facts.url;
   if (key === 'CAPTURE_TIMESTAMP_LOCAL') {
@@ -400,13 +400,36 @@ function slotValue(slotInner: string, evidence: Evidence): string {
   if (key.startsWith('RECIPE_RESULTS_TABLE')) return renderRecipeResults(evidence);
   if (key === 'USER_NOTE') {
     return evidence.note.trim() !== ''
-      ? evidence.note
+      ? shortNoteText(evidence.note)
       : '(no note was typed - the DEFAULT full analysis applies)';
   }
   throw new Error(
     `Peel It template engine: unknown slot {{${slotInner.slice(0, 80)}}}. ` +
       'The template and the engine have drifted; re-sync them.',
   );
+}
+
+/**
+ * The single-line form of the user's note, used everywhere the note is
+ * ECHOED outside its home (the capture header and the section 4
+ * restate instruction). The full verbatim note lives only in section
+ * 1.1's quote. Containment rule (fuzz finding F, 14 Nov 2026): a
+ * multi-line note must not be able to spill fake headers or fake
+ * status lines into the document's own structure, so echoes take the
+ * first line only, whitespace-collapsed and length-capped.
+ */
+const SHORT_NOTE_MAX_CHARS = 90;
+
+export function shortNoteText(note: string): string {
+  const firstLine = note
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line !== '');
+  if (firstLine === undefined) return '';
+  const collapsed = firstLine.replace(/\s+/g, ' ');
+  return collapsed.length > SHORT_NOTE_MAX_CHARS
+    ? `${collapsed.slice(0, SHORT_NOTE_MAX_CHARS - 3)}...`
+    : collapsed;
 }
 
 function insertIntentProfileBlock(markdown: string, evidence: Evidence): string {
