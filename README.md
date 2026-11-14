@@ -69,7 +69,10 @@ page: all progress and the result live in the side panel (see
   selection (absent if the screenshot stage failed; the evidence JSON
   says so in its `warnings`).
 
-Together the three files are the Evidence Pack the MD refers to.
+Together, the evidence JSON and the screenshot are the Evidence Pack
+the MD refers to. Since v0.4.1 only the MD itself downloads
+automatically (one peel, one file); the pack is delivered on demand
+by the side panel's "Download evidence pack" button.
 Dismiss the overlay with **Esc** or a click outside the selection.
 
 ### Test the side panel
@@ -140,7 +143,8 @@ cannot lose the capture:
   nothing is written to `storage.local`, and closing the browser
   clears it). Since Step 3 the worker also generates the Magic MD
   from the evidence at save time, stores it inside the job record,
-  and downloads it with the evidence JSON and the screenshot.
+  and downloads it (the evidence JSON and screenshot stay in the job
+  record for the panel's on-demand evidence pack download).
 
 The pipeline is failure-honest: each stage is guarded, a failed stage
 records a warning in the evidence, and the side panel entry is
