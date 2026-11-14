@@ -21,7 +21,7 @@ function minimalParts(): CaptureParts {
       },
     },
     visualSpec: 'Region: 300 x 200 px.',
-    domDigest: { root: null, rendered: '(none)', elementCount: 0 },
+    domDigest: { root: null, rendered: '(none)', elementCount: 0, relatedCount: 0 },
     styleSummary: { fonts: [], palette: [], spacingScalePx: [], radii: [], shadows: [] },
     scriptInventory: { resources: [], inlineScriptCount: 0, inlineFingerprints: [] },
     networkSummary: {

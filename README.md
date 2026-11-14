@@ -11,14 +11,16 @@ install and run REA for a deep investigation; plain chat tools (including
 mobile) follow the REA method embedded in the file over the captured
 evidence. Free, open-source, local: no backend, no API key, no account.
 
-> **Status: v0.5.0 - Phase 2: Deep Watch.** Drag a region, press
-> **Peel it**, and Peel It captures the evidence and generates the
-> Magic MD (one file downloads; the evidence pack stays in the side
-> panel). On top of the Phase 1 pipeline, captures now carry static
-> depth (semantic attributes, dormant containers, component recipes
-> in section 2.8) and any capture can be given a **Deep Watch** from
-> the side panel: a live, instrumented second pass whose findings
-> land in sections 2.9 and 2.10 (see "What Phase 2 adds").
+> **Status: v0.6.0 - Phase 3 begins: element-pick mode.** Click an
+> element to pick exactly that component (ArrowUp climbs to its
+> parent, ArrowDown returns or descends), or drag for a region as
+> before; press **Peel it** and Peel It captures the evidence and
+> generates the Magic MD (one file downloads; the evidence pack
+> stays in the side panel). Captures also carry sprite/image facts
+> (sheet, position and size: the crop coordinates of an icon) and
+> related off-region nodes (hidden templates and mounts tied to the
+> component), on top of the static depth and **Deep Watch** second
+> pass from Phase 2 (see "What Phase 2 adds").
 
 ## Load it (unpacked)
 

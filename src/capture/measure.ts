@@ -1,5 +1,10 @@
 import type { Rect } from '../content/geometry';
-import type { MeasuredElement, SurroundingContext } from './visual-spec';
+import {
+  extractSprite,
+  scrubImageUrl,
+  type MeasuredElement,
+  type SurroundingContext,
+} from './visual-spec';
 
 /**
  * Pipeline step C2 (measurement half): walk every element that
@@ -150,6 +155,20 @@ function toMeasured(el: HTMLElement, rect: DOMRect): MeasuredElement {
         el instanceof HTMLSelectElement ||
         el instanceof HTMLTextAreaElement) &&
       el.disabled,
+    sprite:
+      extractSprite({
+        backgroundImage: style.backgroundImage,
+        backgroundPosition: style.backgroundPosition,
+        backgroundSize: style.backgroundSize,
+      }) ??
+      (el instanceof HTMLImageElement && (el.currentSrc || el.src) !== ''
+        ? {
+            kind: 'img' as const,
+            image: scrubImageUrl(el.currentSrc || el.src),
+            position: 'img element',
+            size: `${el.naturalWidth} x ${el.naturalHeight} px`,
+          }
+        : null),
   };
 }
 

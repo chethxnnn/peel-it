@@ -7,6 +7,13 @@ import {
   type Point,
   type Rect,
 } from './geometry';
+import {
+  climbChild,
+  climbParent,
+  elementDescriptor,
+  hoverStack,
+  stackTop,
+} from './pick';
 import overlayCss from './overlay.css?inline';
 
 /**
@@ -26,7 +33,7 @@ import overlayCss from './overlay.css?inline';
  * live in the side panel; there is no status line on the page.
  */
 
-type OverlayState = 'idle' | 'dragging' | 'selected';
+type OverlayState = 'picking' | 'dragging' | 'selected';
 
 /** Drags smaller than this (CSS px) count as clicks, not selections. */
 const MIN_SELECTION_PX = 6;
@@ -47,11 +54,20 @@ export class PeelOverlay {
   private readonly goButton: HTMLButtonElement;
   private readonly statusEl: HTMLParagraphElement;
 
-  private state: OverlayState = 'idle';
+  private state: OverlayState = 'picking';
   private dragOrigin: Point | null = null;
   private dragCurrent: Point | null = null;
   private selection: Rect | null = null;
   private lastChipLabel = '';
+  // Element-pick state (v0.6.0): the climb stack's base is the
+  // hovered element, its top is the current pick; ArrowUp/ArrowDown
+  // walk the lineage. A plain click locks the pick; a press that
+  // moves past the drag threshold becomes a region drag instead, so
+  // one gesture surface serves both modes.
+  private pickStack: Element[] = [];
+  private hoverPoint: Point | null = null;
+  private downPoint: Point | null = null;
+  private pickedElement: Element | null = null;
   private rafId = 0;
   private destroyed = false;
 
@@ -84,7 +100,7 @@ export class PeelOverlay {
     this.chip.hidden = true;
     this.hint = el('div', 'peel-hint');
     this.hint.innerHTML =
-      'Drag to select a region &nbsp;·&nbsp; <kbd>Esc</kbd> to cancel';
+      'Click an element to pick it, or drag for a region &nbsp;·&nbsp; <kbd>↑</kbd> parent &nbsp;<kbd>↓</kbd> child &nbsp;·&nbsp; <kbd>Esc</kbd> to cancel';
 
     this.card = el('div', 'peel-card');
     this.card.hidden = true;
@@ -145,6 +161,27 @@ export class PeelOverlay {
       event.preventDefault();
       event.stopPropagation();
       this.destroy();
+      return;
+    }
+    if (this.state !== 'picking') return;
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      event.stopPropagation();
+      const next =
+        event.key === 'ArrowUp'
+          ? climbParent(this.pickStack)
+          : climbChild(this.pickStack);
+      const top = stackTop(next);
+      // Never climb onto <body> or <html>: picking the whole page is
+      // the region drag's job, not the picker's.
+      if (top !== null && top !== document.body && top !== document.documentElement) {
+        this.pickStack = next;
+      }
+      this.scheduleRender();
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      this.lockPick();
     }
   };
 
@@ -165,25 +202,54 @@ export class PeelOverlay {
       this.destroy();
       return;
     }
-    if (this.state !== 'idle') return;
-    this.state = 'dragging';
-    this.dragOrigin = { x: event.clientX, y: event.clientY };
-    this.dragCurrent = this.dragOrigin;
+    if (this.state !== 'picking') return;
+    this.downPoint = { x: event.clientX, y: event.clientY };
+    this.updateHover(this.downPoint);
     this.stage.setPointerCapture(event.pointerId);
-    this.dim.hidden = true;
-    this.hint.hidden = true;
-    this.rectEl.hidden = false;
-    this.chip.hidden = false;
-    this.scheduleRender();
   };
 
   private handlePointerMove = (event: PointerEvent): void => {
-    if (this.state !== 'dragging') return;
-    this.dragCurrent = { x: event.clientX, y: event.clientY };
+    if (this.state === 'dragging') {
+      this.dragCurrent = { x: event.clientX, y: event.clientY };
+      this.scheduleRender();
+      return;
+    }
+    if (this.state !== 'picking') return;
+    const point = { x: event.clientX, y: event.clientY };
+    if (this.downPoint !== null) {
+      // A press that travels past the threshold is a region drag,
+      // not a pick: hand the gesture to the drag flow untouched.
+      const travelled = Math.max(
+        Math.abs(point.x - this.downPoint.x),
+        Math.abs(point.y - this.downPoint.y),
+      );
+      if (travelled > MIN_SELECTION_PX) {
+        this.state = 'dragging';
+        this.dragOrigin = this.downPoint;
+        this.dragCurrent = point;
+        this.downPoint = null;
+        this.pickStack = [];
+        this.pickedElement = null;
+        this.dim.hidden = true;
+        this.hint.hidden = true;
+        this.rectEl.hidden = false;
+        this.chip.hidden = false;
+        this.lastChipLabel = '';
+        this.scheduleRender();
+      }
+      return;
+    }
+    this.hoverPoint = point;
     this.scheduleRender();
   };
 
   private handlePointerUp = (event: PointerEvent): void => {
+    if (this.state === 'picking') {
+      // A press released without travelling is a pick click.
+      this.downPoint = null;
+      this.lockPick();
+      return;
+    }
     if (this.state !== 'dragging' || !this.dragOrigin) return;
     const rect = clampRectToViewport(
       normalizeRect(this.dragOrigin, {
@@ -196,8 +262,8 @@ export class PeelOverlay {
     this.dragOrigin = null;
     this.dragCurrent = null;
     if (rect.width < MIN_SELECTION_PX || rect.height < MIN_SELECTION_PX) {
-      // A click, not a selection - return to idle cleanly.
-      this.state = 'idle';
+      // A click, not a selection - return to picking cleanly.
+      this.state = 'picking';
       this.rectEl.hidden = true;
       this.chip.hidden = true;
       this.dim.hidden = false;
@@ -209,6 +275,57 @@ export class PeelOverlay {
     this.render(); // settle the rect precisely at its final geometry
     this.showCard(rect);
   };
+
+  /**
+   * Resolve the element under a point, ignoring the overlay itself
+   * (elementsFromPoint reports the host for anything inside the
+   * shadow stage). Landing on <body>/<html> means no pick: the page
+   * itself is region territory.
+   */
+  private updateHover(point: Point): void {
+    const candidates = document.elementsFromPoint(point.x, point.y);
+    const target = candidates.find(
+      (candidate) =>
+        candidate !== this.host &&
+        candidate.id !== 'peel-it-overlay-host' &&
+        candidate !== document.body &&
+        candidate !== document.documentElement,
+    );
+    if (target === undefined) {
+      if (this.pickStack.length > 0) this.pickStack = [];
+      return;
+    }
+    if (this.pickStack[0] !== target) {
+      this.pickStack = hoverStack(target);
+    }
+  }
+
+  /** Lock the current pick: freeze element + rect, open the card. */
+  private lockPick(): void {
+    const target = stackTop(this.pickStack);
+    if (target === null || this.state !== 'picking') return;
+    const domRect = target.getBoundingClientRect();
+    if (domRect.width === 0 || domRect.height === 0) return;
+    const rect = clampRectToViewport(
+      {
+        x: domRect.x,
+        y: domRect.y,
+        width: domRect.width,
+        height: domRect.height,
+      },
+      window.innerWidth,
+      window.innerHeight,
+    );
+    this.pickedElement = target;
+    this.selection = rect;
+    this.state = 'selected';
+    this.dim.hidden = true;
+    this.hint.hidden = true;
+    this.rectEl.hidden = false;
+    this.chip.hidden = false;
+    this.render();
+    this.showCard(rect);
+  }
 
   // -- capture ------------------------------------------------------
 
@@ -227,9 +344,15 @@ export class PeelOverlay {
     if (this.state !== 'selected' || this.selection === null) return;
     const rect = { ...this.selection };
     const note = this.input.value;
+    const picked = this.pickedElement;
     this.destroy();
     void runCapture(
-      { rect, note, kind: 'region' },
+      {
+        rect,
+        note,
+        kind: picked !== null ? 'element' : 'region',
+        rootElement: picked,
+      },
       {
         hideForScreenshot: async () => {
           // Nothing to hide: the overlay is already gone. Still yield
@@ -266,6 +389,10 @@ export class PeelOverlay {
   }
 
   private render(): void {
+    if (this.state === 'picking') {
+      this.renderPick();
+      return;
+    }
     const rect =
       this.state === 'dragging' && this.dragOrigin && this.dragCurrent
         ? clampRectToViewport(
@@ -287,6 +414,51 @@ export class PeelOverlay {
     }
     // Chip sits above the rect's top-left corner, flipping below when
     // the rect hugs the top of the viewport.
+    const chipY =
+      rect.y > 36 ? rect.y - FLOAT_GAP_PX - 22 : rect.y + FLOAT_GAP_PX;
+    this.chip.style.transform = `translate(${rect.x}px, ${chipY}px)`;
+  }
+
+  /** Pick-mode highlight: frame the current pick, chip names it. */
+  private renderPick(): void {
+    if (this.hoverPoint !== null && this.downPoint === null) {
+      this.updateHover(this.hoverPoint);
+    }
+    const target = stackTop(this.pickStack);
+    if (target === null) {
+      this.rectEl.hidden = true;
+      this.chip.hidden = true;
+      return;
+    }
+    const domRect = target.getBoundingClientRect();
+    if (domRect.width === 0 || domRect.height === 0) {
+      this.rectEl.hidden = true;
+      this.chip.hidden = true;
+      return;
+    }
+    const rect: Rect = {
+      x: domRect.x,
+      y: domRect.y,
+      width: domRect.width,
+      height: domRect.height,
+    };
+    // The rect's own 9999px shadow takes over the dimming from here.
+    this.dim.hidden = true;
+    this.rectEl.hidden = false;
+    this.chip.hidden = false;
+    this.rectEl.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
+    this.rectEl.style.width = `${rect.width}px`;
+    this.rectEl.style.height = `${rect.height}px`;
+    const label = `${elementDescriptor({
+      tag: target.tagName,
+      id: target.id,
+      classes: [...target.classList],
+      text: ownTextOf(target),
+    })} · ${formatSizeLabel(rect)}`;
+    if (label !== this.lastChipLabel) {
+      this.chip.textContent = label;
+      this.lastChipLabel = label;
+    }
     const chipY =
       rect.y > 36 ? rect.y - FLOAT_GAP_PX - 22 : rect.y + FLOAT_GAP_PX;
     this.chip.style.transform = `translate(${rect.x}px, ${chipY}px)`;
@@ -350,4 +522,13 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 function prevent(event: Event): void {
   event.preventDefault();
+}
+
+/** An element's own direct text (no descendants), whitespace-folded. */
+function ownTextOf(el: Element): string {
+  let text = '';
+  for (const node of el.childNodes) {
+    if (node.nodeType === 3) text += node.textContent ?? '';
+  }
+  return text.replace(/\s+/g, ' ').trim();
 }

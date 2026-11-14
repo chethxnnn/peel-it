@@ -71,6 +71,7 @@ function makeEvidence(overrides: Partial<Evidence> = {}): Evidence {
       },
       rendered: 'form#nav-search',
       elementCount: 42,
+      relatedCount: 0,
     },
     styleSummary: { fonts: [], palette: [], spacingScalePx: [], radii: [], shadows: [] },
     scriptInventory: {
@@ -193,7 +194,7 @@ describe('recordToEntry: a complete job', () => {
 describe('recordToEntry: a partial job', () => {
   const evidence = makeEvidence({
     visualSpec: '',
-    domDigest: { root: null, rendered: '(no DOM root)', elementCount: 0 },
+    domDigest: { root: null, rendered: '(no DOM root)', elementCount: 0, relatedCount: 0 },
     recipeReport: null,
     warnings: [
       'Screenshot failed; the capture has no image.',

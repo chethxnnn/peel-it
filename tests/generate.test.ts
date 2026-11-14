@@ -57,6 +57,7 @@ const fixture: Evidence = {
     },
     rendered: 'form#nav-search.nav-searchbar\n  input#twotabsearchtextbox',
     elementCount: 2,
+    relatedCount: 0,
   },
   styleSummary: {
     fonts: [

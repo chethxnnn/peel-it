@@ -1,4 +1,5 @@
 import type { Rect } from '../content/geometry';
+import { scrubTokenLike } from './redact';
 
 /**
  * The Visual Spec builder (Magic MD section 2.2).
@@ -42,6 +43,58 @@ export interface MeasuredElement {
   inputType: string | null;
   placeholder: string | null;
   disabled: boolean;
+  /** Sprite / image facts (v0.6.0), when the element paints an image. */
+  sprite: SpriteFact | null;
+}
+
+/**
+ * Where an element's image comes from, precisely enough to rebuild:
+ * for a CSS sprite, the sheet plus background-position and size are
+ * the crop coordinates of this element's icon inside the sheet; for
+ * an <img>, the source plus its natural size. Found live 15 Nov 2026:
+ * a reader AI graded a capture 90-95% replicable and named the
+ * sprite-painted pin icon as a gap precisely because the capture
+ * treated it as an anonymous box.
+ */
+export interface SpriteFact {
+  /** 'background' for a CSS sprite, 'img' for an <img> element. */
+  kind: 'background' | 'img';
+  /** Scrubbed image URL (query values withheld). */
+  image: string;
+  /** background-position for sprites; 'img element' for <img>. */
+  position: string;
+  /** background-size for sprites; natural size for <img>. */
+  size: string;
+}
+
+/** Strip a URL's query values, keep origin + path, scrub tokens. */
+export function scrubImageUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    return scrubTokenLike(`${parsed.origin}${parsed.pathname}`);
+  } catch {
+    return scrubTokenLike(raw.split(/[?#]/)[0] ?? raw);
+  }
+}
+
+/**
+ * Extract sprite facts from computed background values. Returns null
+ * unless the background actually paints an image (gradients and
+ * 'none' are not sprites).
+ */
+export function extractSprite(input: {
+  backgroundImage: string;
+  backgroundPosition: string;
+  backgroundSize: string;
+}): SpriteFact | null {
+  const match = /url\(["']?([^"')]+)["']?\)/.exec(input.backgroundImage);
+  if (match === null || match[1] === undefined) return null;
+  return {
+    kind: 'background',
+    image: scrubImageUrl(match[1]),
+    position: input.backgroundPosition,
+    size: input.backgroundSize,
+  };
 }
 
 /** Where the region sits on the page, for the context lines. */
@@ -128,6 +181,13 @@ function describeElement(el: MeasuredElement): string {
     }
   }
   if (el.href !== null) parts.push(`links to ${el.href}`);
+  if (el.sprite !== null) {
+    parts.push(
+      el.sprite.kind === 'background'
+        ? `sprite: ${el.sprite.image} at ${el.sprite.position}, size ${el.sprite.size} (crop these coordinates from the sheet, or substitute an icon of this box size)`
+        : `image: ${el.sprite.image} (natural ${el.sprite.size})`,
+    );
+  }
   return `- ${parts.join(' - ')}`;
 }
 

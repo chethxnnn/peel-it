@@ -18,6 +18,7 @@ import {
   isSaveCaptureResponseShape,
 } from '../shared/messages';
 import { assembleEvidence } from './assemble';
+import { elementDescriptor } from '../content/pick';
 import { componentTokens } from '../deep/shape';
 import { buildDomDigest } from './dom-digest';
 import { classifyIntent } from './intent';
@@ -60,6 +61,13 @@ export interface CaptureRequest {
   rect: Rect;
   note: string;
   kind: SelectionKind;
+  /**
+   * Element-pick mode (v0.6.0): the exact element the user picked.
+   * When present, the DOM digest roots at this element instead of
+   * deriving a root from the rectangle. Never serialised: it is a
+   * live in-page reference consumed synchronously by the pipeline.
+   */
+  rootElement?: Element | null;
 }
 
 /**
@@ -141,8 +149,19 @@ export async function runCapture(
     selection: {
       kind: request.kind,
       rect,
-      elementTag: null,
-      elementLabel: null,
+      elementTag:
+        request.rootElement != null
+          ? request.rootElement.tagName.toLowerCase()
+          : null,
+      elementLabel:
+        request.rootElement != null
+          ? elementDescriptor({
+              tag: request.rootElement.tagName,
+              id: request.rootElement.id,
+              classes: [...request.rootElement.classList],
+              text: '',
+            })
+          : null,
     },
   };
 
@@ -175,7 +194,7 @@ export async function runCapture(
   }
   let digest: ReturnType<typeof buildDomDigest> | null = null;
   try {
-    digest = buildDomDigest(rect);
+    digest = buildDomDigest(rect, request.rootElement ?? undefined);
   } catch {
     warnings.push('DOM digest failed for this region.');
   }
@@ -292,6 +311,7 @@ export async function runCapture(
       root: null,
       rendered: '(no DOM root could be isolated for this region)',
       elementCount: 0,
+      relatedCount: 0,
     },
     styleSummary,
     scriptInventory: scriptInventory ?? {

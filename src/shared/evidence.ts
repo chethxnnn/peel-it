@@ -81,6 +81,12 @@ export interface DomDigest {
   rendered: string;
   /** Elements in the root subtree before pruning caps were applied. */
   elementCount: number;
+  /**
+   * Off-region related nodes appended to `rendered` (v0.6.0): hidden
+   * templates and mount points the page keeps outside the component
+   * but ties to it by reference or name. Zero when none were found.
+   */
+  relatedCount: number;
 }
 
 /** Section 2.4 - aggregated style tokens over the measured region. */

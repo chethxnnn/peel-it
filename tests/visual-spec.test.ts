@@ -28,6 +28,7 @@ function el(partial: Partial<MeasuredElement>): MeasuredElement {
     inputType: null,
     placeholder: null,
     disabled: false,
+    sprite: null,
     ...partial,
   };
 }

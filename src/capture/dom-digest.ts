@@ -206,12 +206,128 @@ function pickRoot(selection: Rect): Element | null {
   return root;
 }
 
-export function buildDomDigest(selection: Rect): DomDigest {
-  const rootEl = pickRoot(selection);
+export function buildDomDigest(selection: Rect, rootOverride?: Element): DomDigest {
+  const rootEl = rootOverride ?? pickRoot(selection);
   if (rootEl === null) {
-    return { root: null, rendered: renderDomDigest(null), elementCount: 0 };
+    return { root: null, rendered: renderDomDigest(null), elementCount: 0, relatedCount: 0 };
   }
   const elementCount = rootEl.querySelectorAll('*').length + 1;
   const root = serialize(rootEl, 0);
-  return { root, rendered: renderDomDigest(root), elementCount };
+  const related = collectRelatedNodes(rootEl);
+  let rendered = renderDomDigest(root);
+  if (related.length > 0) {
+    const blocks = related.map((node) => {
+      const lines = renderDomDigest(node).split('\n');
+      const capped =
+        lines.length > RELATED_MAX_LINES
+          ? [...lines.slice(0, RELATED_MAX_LINES), `... ${lines.length - RELATED_MAX_LINES} more lines`]
+          : lines;
+      return capped.join('\n');
+    });
+    rendered +=
+      '\n\nRelated nodes elsewhere in the document (referenced by this component, or named like it; usually hidden templates and mount points the page keeps outside the component itself):\n' +
+      blocks.join('\n');
+  }
+  return { root, rendered, elementCount, relatedCount: related.length };
+}
+
+const RELATED_MAX_NODES = 6;
+const RELATED_MAX_LINES = 14;
+
+/** Facts the related-node predicate judges; kept DOM-free for tests. */
+export interface RelatedFacts {
+  id: string;
+  classes: string[];
+  /** display:none, visibility:hidden, or the hidden attribute. */
+  hidden: boolean;
+  /** No element children and no own text. */
+  empty: boolean;
+  isTemplate: boolean;
+  /** Reached through an id reference from inside the component. */
+  referenced: boolean;
+}
+
+/**
+ * Precision-first, like every matcher in this codebase: a node counts
+ * as related when the component references its id directly, or when
+ * its id/classes carry a distinctive component token AND it is the
+ * kind of node pages park outside components (hidden, a template, or
+ * an empty mount). A visible, populated node that merely shares a
+ * name fragment is page content, not a relative.
+ */
+export function relatedMatch(facts: RelatedFacts, tokens: string[]): boolean {
+  if (facts.referenced) return true;
+  const marker = `${facts.id} ${facts.classes.join(' ')}`.toLowerCase();
+  const named = tokens.some((token) => token !== '' && marker.includes(token));
+  if (!named) return false;
+  return facts.hidden || facts.isTemplate || facts.empty;
+}
+
+/** Distinctive name fragments of the component root, for matching. */
+function relatedTokens(rootEl: Element): string[] {
+  const raw = [
+    rootEl.id,
+    ...[...rootEl.classList],
+    ...[...rootEl.querySelectorAll('[id]')].slice(0, 24).map((n) => n.id),
+  ];
+  const tokens = new Set<string>();
+  for (const value of raw) {
+    for (const fragment of value.toLowerCase().split(/[^a-z0-9]+/)) {
+      if (fragment.length >= 5) tokens.add(fragment);
+    }
+    if (value.length >= 8) tokens.add(value.toLowerCase());
+  }
+  return [...tokens];
+}
+
+/** Ids the component points at: aria wiring, data targets, anchors. */
+function referencedIds(rootEl: Element): Set<string> {
+  const ids = new Set<string>();
+  const carriers = [rootEl, ...rootEl.querySelectorAll('*')];
+  for (const el of carriers) {
+    for (const attr of ['aria-controls', 'aria-owns', 'data-target']) {
+      const value = el.getAttribute(attr);
+      if (value) {
+        for (const id of value.split(/\s+/)) {
+          const clean = id.replace(/^#/, '');
+          if (clean !== '') ids.add(clean);
+        }
+      }
+    }
+    const href = el.getAttribute('href');
+    if (href !== null && href.startsWith('#') && href.length > 1) {
+      ids.add(href.slice(1));
+    }
+  }
+  return ids;
+}
+
+function collectRelatedNodes(rootEl: Element): DomDigestNode[] {
+  const tokens = relatedTokens(rootEl);
+  const referenced = referencedIds(rootEl);
+  const found: DomDigestNode[] = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (found.length >= RELATED_MAX_NODES) break;
+    // TEMPLATE is skipped for the digest itself but is a prime
+    // related-node candidate: parked markup is what templates are.
+    if (el.id === 'peel-it-overlay-host') continue;
+    if (el.tagName !== 'TEMPLATE' && SKIP_TAGS.has(el.tagName)) continue;
+    if (el === rootEl || rootEl.contains(el)) continue;
+    const style = window.getComputedStyle(el as HTMLElement);
+    const facts: RelatedFacts = {
+      id: el.id,
+      classes: [...el.classList],
+      hidden:
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        el.hasAttribute('hidden'),
+      empty: el.children.length === 0 && ownText(el) === '',
+      isTemplate: el.tagName === 'TEMPLATE',
+      referenced: el.id !== '' && referenced.has(el.id),
+    };
+    if (relatedMatch(facts, tokens)) {
+      found.push(serialize(el, 0));
+    }
+  }
+  return found;
 }
