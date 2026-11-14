@@ -234,16 +234,14 @@ describe('link target scrubbing (v0.6.6)', () => {
       totalIntersecting: 1,
       context: { landmarks: [], headingAbove: null, pageTitle: 't' },
       elements: [
-        {
-          tag: 'a', id: '', classes: [], text: 'Ad',
-          rect: { x: 0, y: 0, w: 100, h: 40 },
-          fontSize: 14, fontWeight: 400, fontFamily: 'Roboto',
-          color: '#000000', background: 'transparent',
-          padding: '', borderRadius: '', boxShadow: '', opacity: '',
-          cursor: 'pointer', href: 'https://www.googleadservices.com/pagead/aclk?sa=L&gclid=SECRETCLICKID&x=1',
-          sprite: null,
-        },
-      ] as never,
+        el({
+          tag: 'a',
+          text: 'Ad',
+          interactive: true,
+          cursor: 'pointer',
+          href: 'https://www.googleadservices.com/pagead/aclk?sa=L&gclid=SECRETCLICKID&x=1',
+        }),
+      ],
     });
     expect(spec).toContain('links to https://www.googleadservices.com/pagead/aclk');
     expect(spec).not.toContain('gclid');
