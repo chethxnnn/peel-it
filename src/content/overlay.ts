@@ -116,9 +116,21 @@ export class PeelOverlay {
     this.goButton.type = 'button';
     this.goButton.textContent = 'Peel it';
     this.goButton.addEventListener('click', this.handleGo);
+    // Same seal for keys pressed while the button holds focus.
+    this.goButton.addEventListener('keydown', (event) => event.stopPropagation());
+    this.goButton.addEventListener('keyup', (event) => event.stopPropagation());
     this.input.addEventListener('keydown', (event) => {
+      // The note box is a sealed typing surface. Events from inside
+      // a shadow DOM are composed, so without this stop every
+      // keystroke leaks to the page, and shortcut-driven sites act
+      // on them: YouTube opens its shortcuts overlay on '?' and
+      // steals focus to its search box on '/', GitHub and X
+      // navigate on single letters. Found live 15 Nov 2026.
+      event.stopPropagation();
       if (event.key === 'Enter') this.handleGo();
     });
+    this.input.addEventListener('keyup', (event) => event.stopPropagation());
+    this.input.addEventListener('keypress', (event) => event.stopPropagation());
     this.statusEl = el('p', 'peel-card-note');
     this.statusEl.textContent =
       'The note is optional - with no note, Peel It runs the full analysis.';
