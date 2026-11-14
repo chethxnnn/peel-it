@@ -136,12 +136,29 @@ function componentTitle(evidence: Evidence): string {
 
 // -- Section renderers (section 2 slots) --------------------------------
 
+/**
+ * The page URL as the MD may show it: origin + path (token-scrubbed),
+ * with query KEYS listed but values withheld - a results-page URL
+ * otherwise carries the user's search terms and session ids into
+ * every chat the file is pasted into (found live 15 Nov 2026).
+ */
+export function displayPageUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    const keys = [...new Set([...parsed.searchParams.keys()])];
+    const base = scrubTokenLike(`${parsed.origin}${parsed.pathname}`);
+    return keys.length > 0 ? `${base} (query keys: ${keys.join(', ')})` : base;
+  } catch {
+    return scrubTokenLike(raw.split(/[?#]/)[0] ?? raw);
+  }
+}
+
 function renderCaptureFacts(evidence: Evidence): string {
   const facts = evidence.captureFacts;
   const sel = facts.selection;
   const lines = [
     `- Page title: ${facts.title !== '' ? facts.title : 'Not captured'}`,
-    `- URL: ${facts.url}`,
+    `- URL: ${displayPageUrl(facts.url)}`,
     `- Captured: ${formatLocalTimestamp(facts.capturedAt)} · ISO ${facts.capturedAt}`,
     `- Page language: ${facts.language ?? 'Not declared by the page'}`,
     `- Viewport: ${facts.viewport.width} x ${facts.viewport.height} px · device pixel ratio ${facts.devicePixelRatio}`,
@@ -296,9 +313,20 @@ function basenameOf(url: string): string {
   }
 }
 
+/**
+ * Amazon-style bundle packs arrive as ONE fetched file whose name is
+ * a comma-joined list of the packed modules. Rows show the first
+ * module plus the pack size instead of a 300-character filename.
+ */
+export function displayFileName(file: string): string {
+  if (!file.includes(',')) return file;
+  const parts = file.split(',');
+  return `${parts[0]} (bundle pack, ${parts.length} files)`;
+}
+
 function renderRecipeRow(row: RecipeResult): string {
   if (row.status === 'found') {
-    const file = row.file ?? 'unknown file';
+    const file = displayFileName(row.file ?? 'unknown file');
     const excerpt = row.excerpt ?? '';
     return `| ${escapeCell(row.label)} | FOUND | in ${escapeCell(file)}: "${escapeCell(excerpt)}" |`;
   }
@@ -440,7 +468,7 @@ function slotValue(slotInner: string, evidence: Evidence): string {
   if (key.startsWith('USER_QUESTION_SHORT')) {
     return evidence.note.trim() !== '' ? shortNoteText(evidence.note) : 'FULL ANALYSIS';
   }
-  if (key === 'PAGE_URL') return facts.url;
+  if (key === 'PAGE_URL') return displayPageUrl(facts.url);
   if (key === 'CAPTURE_TIMESTAMP_LOCAL') {
     return `${formatLocalTimestamp(facts.capturedAt)} · ISO ${facts.capturedAt}`;
   }

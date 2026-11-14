@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { renderDomDigest } from '../src/capture/dom-digest';
+import { displayFileName, displayPageUrl } from '../src/generate/generate';
+import type { DomDigestNode } from '../src/shared/evidence';
+
+function node(partial: Partial<DomDigestNode>): DomDigestNode {
+  return {
+    tag: 'div',
+    id: null,
+    classes: [],
+    attrs: {},
+    dormant: false,
+    text: '',
+    children: [],
+    truncatedChildren: 0,
+    ...partial,
+  };
+}
+
+describe('renderDomDigest Phase 2 lines', () => {
+  it('renders semantic attributes under the element line', () => {
+    const out = renderDomDigest(
+      node({
+        tag: 'form',
+        id: 'nav-search-bar-form',
+        attrs: { action: '/s', method: 'get' },
+        children: [
+          node({ tag: 'input', id: 'twotabsearchtextbox', attrs: { name: 'field-keywords', type: 'text', placeholder: 'Search Amazon.in' } }),
+        ],
+      }),
+    );
+    expect(out).toContain('[attrs: action="/s" method="get"]');
+    expect(out).toContain('name="field-keywords"');
+    expect(out).toContain('placeholder="Search Amazon.in"');
+  });
+
+  it('flags dormant containers', () => {
+    const out = renderDomDigest(node({ tag: 'div', id: 'nav-iss-attach', dormant: true }));
+    expect(out).toContain('[dormant container:');
+  });
+
+  it('omits the extra lines when there is nothing to say', () => {
+    const out = renderDomDigest(node({ tag: 'span', text: 'All' }));
+    expect(out).not.toContain('[attrs:');
+    expect(out).not.toContain('[dormant container:');
+  });
+});
+
+describe('displayFileName', () => {
+  it('shortens comma-joined bundle pack names', () => {
+    expect(displayFileName('a.js,b.js,c.js')).toBe('a.js (bundle pack, 3 files)');
+    expect(displayFileName('plain.js')).toBe('plain.js');
+  });
+});
+
+describe('displayPageUrl', () => {
+  it('keeps origin + path and query keys, drops query values', () => {
+    const out = displayPageUrl('https://www.amazon.in/s?k=dyson&crid=31LJ7NZ116SG8&sprefix=dyson%2Caps');
+    expect(out).toBe('https://www.amazon.in/s (query keys: k, crid, sprefix)');
+    expect(out).not.toContain('dyson');
+    expect(out).not.toContain('31LJ7NZ116SG8');
+  });
+  it('passes a queryless URL through', () => {
+    expect(displayPageUrl('https://www.amazon.in/')).toBe('https://www.amazon.in/');
+  });
+});

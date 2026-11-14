@@ -121,6 +121,16 @@ export function renderDomDigest(node: DomDigestNode | null): string {
       n.classes.length > 0 ? `.${n.classes.join('.')}` : '';
     const textPart = n.text !== '' ? ` "${n.text}"` : '';
     lines.push(`${indent}<${n.tag}${idPart}${classPart}>${textPart}`);
+    const attrEntries = Object.entries(n.attrs);
+    if (attrEntries.length > 0) {
+      const rendered = attrEntries.map(([k, v]) => `${k}="${v}"`).join(' ');
+      lines.push(`${indent}  [attrs: ${rendered}]`);
+    }
+    if (n.dormant) {
+      lines.push(
+        `${indent}  [dormant container: empty at capture; page code likely mounts content here at interaction time]`,
+      );
+    }
     for (const child of n.children) walk(child, depth + 1);
     if (n.truncatedChildren > 0) {
       lines.push(
