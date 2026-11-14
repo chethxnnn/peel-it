@@ -278,13 +278,16 @@ const RELATED_STOPWORDS = new Set([
   'outer', 'main', 'body', 'header', 'footer',
 ]);
 
-/** Distinctive name fragments of the component root, for matching. */
-function relatedTokens(rootEl: Element): string[] {
-  const raw = [
-    rootEl.id,
-    ...[...rootEl.classList],
-    ...[...rootEl.querySelectorAll('[id]')].slice(0, 24).map((n) => n.id),
-  ];
+/**
+ * Distinctive name fragments of the component root, for matching.
+ * Identity comes from the root's OWN name only (v0.6.3): harvesting
+ * descendant ids let generic inside-names (button, title, meta)
+ * vote, and concealed masthead chrome collided with them in the
+ * second live re-peel. Descendants are the component's contents,
+ * not its name.
+ */
+export function relatedTokens(rootEl: { id: string; classList: Iterable<string> }): string[] {
+  const raw = [rootEl.id, ...[...rootEl.classList]];
   const tokens = new Set<string>();
   for (const value of raw) {
     for (const fragment of value.toLowerCase().split(/[^a-z0-9]+/)) {

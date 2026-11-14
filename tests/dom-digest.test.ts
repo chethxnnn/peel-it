@@ -64,3 +64,28 @@ describe('displayPageUrl', () => {
     expect(displayPageUrl('https://www.amazon.in/')).toBe('https://www.amazon.in/');
   });
 });
+
+describe('relatedTokens (v0.6.3)', () => {
+  it('derives identity from the root name only, with stopwords removed', async () => {
+    const { relatedTokens } = await import('../src/capture/dom-digest');
+    const tokens = relatedTokens({
+      id: 'contents',
+      classList: ['style-scope', 'ytd-rich-grid-renderer'],
+    });
+    expect(tokens).toContain('ytd-rich-grid-renderer');
+    expect(tokens).not.toContain('contents');
+    expect(tokens).not.toContain('style');
+    expect(tokens).not.toContain('scope');
+    expect(tokens).not.toContain('button');
+    expect(tokens).not.toContain('title');
+  });
+  it('keeps distinctive fragments of a named root', async () => {
+    const { relatedTokens } = await import('../src/capture/dom-digest');
+    const tokens = relatedTokens({ id: 'glow-ingress-block', classList: [] });
+    // 'glow' itself is 4 chars and stays below the fragment floor on
+    // purpose; 'ingress' and the full id carry the identity.
+    expect(tokens).toContain('ingress');
+    expect(tokens).toContain('glow-ingress-block');
+    expect(tokens).not.toContain('glow');
+  });
+});
