@@ -153,6 +153,15 @@ export function buildVisualSpec(input: VisualSpecInput): string {
   if (elements.length > 0) {
     if (rows.length === 1) {
       lines.push('Layout: all elements share one horizontal row.');
+    } else if (Math.max(...rows) / elements.length >= 0.6) {
+      // One rough row holds 60% or more of the elements: visually the
+      // region is a single band (a search bar whose parts sit a few px
+      // apart groups into several rough rows, and calling it "3 rough
+      // rows" misleads the reader about the layout). Name the band,
+      // keep the row counts visible for honesty.
+      lines.push(
+        `Layout: elements arrange predominantly in one horizontal band (${rows.join(' / ')} elements per rough row).`,
+      );
     } else if (rows.every((c) => c === 1)) {
       lines.push(`Layout: elements stack vertically in ${rows.length} rows, one element per row.`);
     } else {

@@ -42,8 +42,9 @@ import { buildVisualSpec } from './visual-spec';
  *   C8 recipe pass               (service worker fetches + searches)
  *   C9 assembly + persistence    (assemble.ts; the worker stores the
  *                                 job in chrome.storage.session and,
- *                                 as the Step 2 test harness, downloads
- *                                 evidence.json + the screenshot)
+ *                                 since Step 3, generates the Magic MD
+ *                                 and downloads it with the Evidence
+ *                                 Pack: evidence.json + the screenshot)
  *
  * Every stage is guarded: a stage that fails records a warning and
  * the pipeline continues with what it has. Partial evidence is kept
@@ -273,13 +274,23 @@ export async function runCapture(
     warnings,
   });
 
-  const job: CaptureJob = { id: jobId, evidence, screenshotDataUrl };
+  // The markdown fields start null; the worker generates the Magic
+  // MD at save time and stores it inside the job record (Step 3).
+  const job: CaptureJob = {
+    id: jobId,
+    evidence,
+    screenshotDataUrl,
+    markdown: null,
+    mdFileName: null,
+  };
   let saved = false;
+  let saveResponse: SaveCaptureResponse | null = null;
   try {
     const save = await sendToWorker<SaveCaptureResponse>(
       { type: 'peel:save-capture', job },
       isSaveCaptureResponseShape,
     );
+    saveResponse = save;
     saved = save.ok;
     if (!save.ok) {
       warnings.push(`Save failed: ${save.error ?? 'unknown error'}`);
@@ -294,10 +305,18 @@ export async function runCapture(
   const codeUnreadable =
     externalScripts > 0 &&
     (recipeReport === null || recipeReport.filesFetched.length === 0);
+  const mdSaved = saved && saveResponse?.mdFileName != null;
   let statusLine: string;
   if (!saved) {
     statusLine = 'Capture finished but could not be saved - see the side panel in a later step.';
+  } else if (mdSaved && (codeUnreadable || warnings.length > 0)) {
+    statusLine = 'Captured - partial MD saved.';
+  } else if (mdSaved) {
+    statusLine = 'Captured - MD file saved.';
   } else if (codeUnreadable) {
+    // MD generation failed in the worker (its response carried no
+    // file name): fall back to the Step 2 evidence wording so the
+    // card never claims an MD that does not exist.
     statusLine = "Could not read this page's code - partial capture saved.";
   } else if (warnings.length > 0) {
     statusLine = 'Captured - partial evidence saved.';

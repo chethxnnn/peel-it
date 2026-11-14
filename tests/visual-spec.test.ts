@@ -94,7 +94,58 @@ describe('buildVisualSpec', () => {
   });
 
   it('describes the layout rows', () => {
-    expect(spec).toContain('Layout: elements arrange in 2 rough rows (1 / 2 elements per row).');
+    // Deliberate expectation change (Step 3): one rough row here
+    // holds 2 of 3 elements (67%), which crosses the 60% dominance
+    // threshold, so the layout line now names the band instead of
+    // the bare row count that misled for one-row regions.
+    expect(spec).toContain(
+      'Layout: elements arrange predominantly in one horizontal band (1 / 2 elements per rough row).',
+    );
+  });
+
+  it('names the band for a search-bar-like region split into 3 rough rows', () => {
+    // A search bar: a leading badge row, the main band of controls a
+    // few px lower (tops spread within the 12 px row tolerance), and
+    // one element below. Most elements live in the band.
+    const band = [
+      el({ tag: 'span', text: 'All', rect: { x: 0, y: 0, width: 40, height: 20 } }),
+      ...Array.from({ length: 8 }, (_, i) =>
+        el({
+          tag: 'div',
+          rect: { x: 50 + i * 60, y: 30 + (i % 2) * 8, width: 50, height: 24 },
+        }),
+      ),
+      el({ tag: 'div', rect: { x: 0, y: 90, width: 50, height: 20 } }),
+    ];
+    const bandSpec = buildVisualSpec({
+      selection: { x: 0, y: 0, width: 600, height: 130 },
+      viewport: { width: 1440, height: 900 },
+      elements: band,
+      totalIntersecting: band.length,
+      context: { landmarks: [], headingAbove: null, pageTitle: 'Shop' },
+    });
+    expect(bandSpec).toContain(
+      'Layout: elements arrange predominantly in one horizontal band (1 / 8 / 1 elements per rough row).',
+    );
+  });
+
+  it('keeps the plain rough-rows phrasing when no row dominates', () => {
+    const grid = [
+      el({ rect: { x: 0, y: 0, width: 50, height: 20 } }),
+      el({ rect: { x: 60, y: 0, width: 50, height: 20 } }),
+      el({ rect: { x: 0, y: 60, width: 50, height: 20 } }),
+      el({ rect: { x: 60, y: 60, width: 50, height: 20 } }),
+    ];
+    const gridSpec = buildVisualSpec({
+      selection: { x: 0, y: 0, width: 200, height: 100 },
+      viewport: { width: 1440, height: 900 },
+      elements: grid,
+      totalIntersecting: grid.length,
+      context: { landmarks: [], headingAbove: null, pageTitle: 'Grid' },
+    });
+    expect(gridSpec).toContain(
+      'Layout: elements arrange in 2 rough rows (2 / 2 elements per row).',
+    );
   });
 
   it('summarises typography actually used', () => {

@@ -44,6 +44,8 @@ export interface SaveCaptureMessage {
 export interface SaveCaptureResponse {
   ok: boolean;
   error: string | null;
+  /** File name of the generated Magic MD, or null when generation failed. */
+  mdFileName: string | null;
 }
 
 export type PeelMessage =
@@ -124,5 +126,9 @@ export function isSaveCaptureResponseShape(
 ): value is SaveCaptureResponse {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as SaveCaptureResponse;
-  return typeof v.ok === 'boolean' && (v.error === null || typeof v.error === 'string');
+  return (
+    typeof v.ok === 'boolean' &&
+    (v.error === null || typeof v.error === 'string') &&
+    (v.mdFileName === null || typeof v.mdFileName === 'string')
+  );
 }

@@ -3,6 +3,7 @@ import type {
   ScriptInventory,
   StorageHints,
 } from '../shared/evidence';
+import { maskStorageKey } from './storage-mask';
 
 /**
  * Pipeline steps C5, C6 and C7: the page-level collectors. Everything
@@ -118,7 +119,11 @@ export function collectNetworkSummary(): NetworkSummary {
 
 function storageKeys(storage: Storage): string[] {
   try {
-    return Object.keys(storage).slice(0, MAX_STORAGE_KEYS);
+    // Key names only, and masked at the source: a name that embeds a
+    // session or client token is cut down here, so neither the
+    // evidence JSON nor anything rendered from it can leak the id
+    // (see storage-mask.ts).
+    return Object.keys(storage).slice(0, MAX_STORAGE_KEYS).map(maskStorageKey);
   } catch {
     // Sandboxed frames and strict cookie settings can block storage
     // outright. An empty list plus the caller's warning is the honest

@@ -190,11 +190,18 @@ export interface Evidence {
 
 /**
  * One finished capture job: the evidence plus the screenshot crop,
- * stored in chrome.storage.session (session-only history rule) and,
- * in Step 2, downloaded as the test harness output.
+ * stored in chrome.storage.session (session-only history rule). The
+ * content script creates the job with the markdown fields null; the
+ * service worker generates the Magic MD at save time (Step 3) and
+ * stores the result here, so the side panel (Step 4) can offer the
+ * file and a copy action without regenerating it.
  */
 export interface CaptureJob {
   id: string;
   evidence: Evidence;
   screenshotDataUrl: string | null;
+  /** The generated Magic MD text (null until the worker generates it). */
+  markdown: string | null;
+  /** The generated Magic MD file name (null when generation failed). */
+  mdFileName: string | null;
 }

@@ -1,4 +1,5 @@
 import { extractApiOrigins, runRecipes, type CorpusFile } from '../capture/recipes';
+import { generateMagicMd } from '../generate/generate';
 import type {
   CaptureJob,
   FailedFile,
@@ -24,7 +25,13 @@ import {
  * Capture (Step 2): the half of the pipeline that must not live in the
  * page: photograph the visible tab (C1), fetch the page's bundles and
  * run the REA-5 recipe pass over them (C8), and persist finished jobs
- * to chrome.storage.session plus the Step 2 harness downloads (C9).
+ * to chrome.storage.session (C9).
+ *
+ * Generation (Step 3): at save time the worker runs the template
+ * engine over the evidence and downloads the Magic MD as the primary
+ * artifact, with the evidence JSON and the screenshot crop beside it
+ * (together they are the Evidence Pack the MD refers to). The
+ * generated markdown is stored inside the job record for Step 4.
  */
 
 const MENU_ID = 'peel-it-capture';
@@ -237,20 +244,40 @@ async function downloadTextFile(
 async function handleSaveCapture(
   job: CaptureJob,
 ): Promise<SaveCaptureResponse> {
+  // Step 3: generate the Magic MD from the evidence. Generation is a
+  // pure function and the golden tests pin its behaviour; if it ever
+  // throws (template/engine drift), the capture still saves and the
+  // card reports the evidence wording instead of the MD wording.
+  let markdown: string | null = null;
+  let mdFileName: string | null = null;
   try {
-    await persistJob(job);
+    const generated = generateMagicMd(job.evidence);
+    markdown = generated.markdown;
+    mdFileName = generated.fileName;
+  } catch {
+    markdown = null;
+    mdFileName = null;
+  }
+  const enriched: CaptureJob = { ...job, markdown, mdFileName };
+
+  try {
+    await persistJob(enriched);
   } catch (err) {
     return {
       ok: false,
       error:
         err instanceof Error ? err.message : 'Session storage write failed.',
+      mdFileName: null,
     };
   }
-  // Step 2 test harness: surface the capture as two downloads so it
-  // can be inspected. Step 3 (Magic MD) and Step 4 (side panel)
-  // replace this delivery path.
+  // Downloads: the Magic MD is the primary artifact; the evidence
+  // JSON and the screenshot crop travel beside it as the Evidence
+  // Pack the MD refers to.
   const stamp = stampOf(job.evidence.captureFacts.capturedAt);
   try {
+    if (markdown !== null && mdFileName !== null) {
+      await downloadTextFile(mdFileName, markdown, 'text/markdown');
+    }
     await downloadTextFile(
       `peel-evidence-${stamp}.json`,
       JSON.stringify(job.evidence, null, 2),
@@ -264,10 +291,10 @@ async function handleSaveCapture(
       });
     }
   } catch {
-    // Downloads are the harness, not the record: the job is already in
+    // Downloads are delivery, not the record: the job is already in
     // session storage. A blocked download must not fail the capture.
   }
-  return { ok: true, error: null };
+  return { ok: true, error: null, mdFileName };
 }
 
 // -- Message routing ----------------------------------------------------
