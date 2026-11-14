@@ -19,8 +19,17 @@ export interface Recipe {
   id: string;
   label: string;
   table: 1 | 2 | 3 | 'simulation';
-  /** Substring markers, searched literally (case-sensitive). */
-  markers: string[];
+  /**
+   * Markers, searched in order. Strings match literally; RegExps match
+   * by pattern. PRECISION RULE (learned from a live false positive,
+   * 14 Nov 2026): short or common-word markers are forbidden as bare
+   * substrings - the word "ably" inside "probably" in an HLS video
+   * library once produced a fake "Hosted realtime" finding on
+   * amazon.in. Ambiguous tokens must arrive as anchored regexes or as
+   * distinctive compound strings. A missed detection is a bounded
+   * negative (honest); a false positive is a lie in the evidence.
+   */
+  markers: (string | RegExp)[];
 }
 
 export const RECIPES: Recipe[] = [
@@ -28,7 +37,7 @@ export const RECIPES: Recipe[] = [
   { id: 'nextjs', label: 'Next.js', table: 1, markers: ['__NEXT_DATA__', '/_next/static/'] },
   { id: 'react', label: 'React', table: 1, markers: ['data-reactroot', 'react-dom', 'ReactDOM'] },
   { id: 'nuxt', label: 'Nuxt', table: 1, markers: ['__NUXT__'] },
-  { id: 'vue', label: 'Vue', table: 1, markers: ['createApp', 'data-v-'] },
+  { id: 'vue', label: 'Vue', table: 1, markers: ['data-v-', '__vue__', 'vue-router', 'v-cloak'] },
   { id: 'svelte', label: 'Svelte', table: 1, markers: ['svelte-'] },
   { id: 'angular', label: 'Angular', table: 1, markers: ['ng-version'] },
   { id: 'threejs', label: 'Three.js', table: 1, markers: ['WebGLRenderer', 'THREE.'] },
@@ -36,7 +45,7 @@ export const RECIPES: Recipe[] = [
   { id: 'gltf', label: 'GLTF models (.glb / gltf assets)', table: 1, markers: ['.glb', 'gltf'] },
   { id: 'dom-name-tags', label: 'DOM-overlay name-tags (Vector3.project)', table: 1, markers: ['Vector3.project'] },
   // Table 2 - backend, data, auth.
-  { id: 'supabase', label: 'Supabase', table: 2, markers: ['supabase.co', '@supabase/supabase-js', 'createClient'] },
+  { id: 'supabase', label: 'Supabase', table: 2, markers: ['supabase.co', '@supabase/supabase-js', 'supabase-js'] },
   { id: 'firebase', label: 'Firebase', table: 2, markers: ['firebaseapp.com', 'firestore', 'firebase'] },
   { id: 'appwrite', label: 'Appwrite', table: 2, markers: ['appwrite'] },
   { id: 'graphql', label: 'GraphQL API', table: 2, markers: ['__typename', 'graphql'] },
@@ -45,8 +54,8 @@ export const RECIPES: Recipe[] = [
   { id: 'sql-schema', label: 'Embedded SQL schema / migrations', table: 2, markers: ['create table', 'CREATE TABLE'] },
   // Table 3 - realtime and transport.
   { id: 'socketio', label: 'Socket.IO', table: 3, markers: ['socket.io', 'engine.io'] },
-  { id: 'hosted-realtime', label: 'Hosted realtime (Pusher / Ably)', table: 3, markers: ['pusher', 'Pusher', 'ably', 'Ably'] },
-  { id: 'supabase-realtime', label: 'Supabase Realtime (channel / broadcast)', table: 3, markers: ['postgres_changes', 'channel(', 'broadcast'] },
+  { id: 'hosted-realtime', label: 'Hosted realtime (Pusher / Ably)', table: 3, markers: ['pusher.com', 'ably.com', /new\s+Pusher\s*\(/, /new\s+Ably/, /Ably\.Realtime/, /Pusher\.com/] },
+  { id: 'supabase-realtime', label: 'Supabase Realtime (channel / broadcast)', table: 3, markers: ['postgres_changes', '.channel('] },
   // Simulation probes (REA-6): signs that "live" content is seeded.
   { id: 'simulation-seed', label: 'Simulation probe: seed / sample data markers', table: 'simulation', markers: ['sample:true', 'sample: true', 'sampleData', 'seedData', 'mockData', 'dummyData'] },
 ];
@@ -81,7 +90,10 @@ export function runRecipes(
   return recipes.map((recipe) => {
     for (const file of files) {
       for (const marker of recipe.markers) {
-        const hit = file.text.indexOf(marker);
+        const hit =
+          typeof marker === 'string'
+            ? file.text.indexOf(marker)
+            : file.text.search(marker);
         if (hit !== -1) {
           return {
             recipeId: recipe.id,

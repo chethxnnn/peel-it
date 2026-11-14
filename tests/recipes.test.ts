@@ -103,3 +103,52 @@ describe('extractApiOrigins', () => {
     expect(origins).toEqual(['https://api.example.com', 'https://cdn.example.com']);
   });
 });
+
+// Regression tests for the live amazon.in false positive (14 Nov 2026):
+// the bare substring "ably" matched inside "probably" in an HLS video
+// library and produced a fake "Hosted realtime" finding. Precision is
+// a product rule: a missed hit is an honest bounded negative, a false
+// hit is a lie in the evidence.
+describe('runRecipes precision (false-positive regressions)', () => {
+  const hlsBundle: CorpusFile = {
+    name: '91u1iWIbVEL.js',
+    text: ',"application/mpegurl"].some(function(e){return /maybe|probably/i.test(t.canPlayType(e))})}(),Gl.supportsNative || !1;',
+  };
+
+  it('does not report hosted realtime for the HLS "probably" excerpt', () => {
+    const results = runRecipes([hlsBundle]);
+    expect(rowFor(results, 'hosted-realtime').status).toBe('not-found');
+  });
+
+  it('still detects a real Pusher instantiation', () => {
+    const pusher: CorpusFile = {
+      name: 'rt.js',
+      text: 'const p = new Pusher("key123", { cluster: "ap2" }); p.subscribe("room");',
+    };
+    expect(rowFor(runRecipes([pusher]), 'hosted-realtime').status).toBe('found');
+  });
+
+  it('does not report Supabase Realtime for a plain BroadcastChannel', () => {
+    const bc: CorpusFile = {
+      name: 'tabs.js',
+      text: 'const bc = new BroadcastChannel("sync"); bc.postMessage({ type: "ping" }); function channel(x) { return x; }',
+    };
+    expect(rowFor(runRecipes([bc]), 'supabase-realtime').status).toBe('not-found');
+  });
+
+  it('does not report Supabase for a generic createClient call', () => {
+    const generic: CorpusFile = {
+      name: 'api.js',
+      text: 'export const client = createClient({ baseUrl: "https://api.example.com" });',
+    };
+    expect(rowFor(runRecipes([generic]), 'supabase').status).toBe('not-found');
+  });
+
+  it('does not report Vue for a generic createApp call', () => {
+    const generic: CorpusFile = {
+      name: 'boot.js',
+      text: 'const app = createApp(config); app.start();',
+    };
+    expect(rowFor(runRecipes([generic]), 'vue').status).toBe('not-found');
+  });
+});
