@@ -283,7 +283,7 @@ export function isCaptureStub(record: StoredJobRecord): record is CaptureStub {
  * from the page-world recorder and carry bodies and call stacks.
  */
 export interface DeepCall {
-  channel: 'fetch' | 'xhr' | 'websocket' | 'webrequest';
+  channel: 'fetch' | 'xhr' | 'beacon' | 'websocket' | 'webrequest';
   method: string;
   /** Scrubbed URL (query stripped, token-like runs cut). */
   url: string;

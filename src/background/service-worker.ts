@@ -664,9 +664,39 @@ async function handleDeepStop(jobId: string): Promise<DeepStartStopResponse> {
       childIds,
       note: job.evidence.note,
     });
+    // Endpoint-aware relevance (v0.5.3, from the first live Deep
+    // Watch audit): a call to an API origin the static capture
+    // already extracted from the bundles counts as component-relevant
+    // even when no component token appears in the call itself - the
+    // address-suggestion endpoint being the case that matters.
+    const report = job.evidence.recipeReport;
+    if (report) {
+      for (const origin of report.apiOrigins) {
+        try {
+          const firstLabel = new URL(origin).hostname.split('.')[0] ?? '';
+          if (firstLabel.length >= 6) tokens.push(firstLabel);
+        } catch {
+          // Not a URL: skip.
+        }
+      }
+      const endpointFound = report.results.some(
+        (r) => r.recipeId === 'component:suggestion-endpoint' && r.status === 'found',
+      );
+      if (endpointFound) tokens.push('addresssuggest', 'suggest');
+    }
 
+    const armStartMs = Date.parse(arm.startedAt);
     const baseline = [...(baselineByTab.get(String(arm.tabId))?.values() ?? [])].map(
-      ({ method, url, status }) => ({ method, url, status }),
+      ({ method, url, status, seen }) => ({
+        method,
+        url,
+        status,
+        // Wall-clock approximation of the recorder's performance
+        // clock: the arm was created moments before the reload that
+        // started the page's clock. Good to a few hundred ms, which
+        // is all the table claims.
+        atMs: Number.isFinite(armStartMs) ? Math.max(0, seen - armStartMs) : 0,
+      }),
     );
     const raw = (endResponse?.rawRecords ?? []) as RawDeepRecord[];
     const shaped = shapeDeepRecords({

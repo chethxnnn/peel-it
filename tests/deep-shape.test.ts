@@ -125,3 +125,60 @@ describe('shapeDeepRecords', () => {
     expect(shaped.events.map((e) => e.kind)).toEqual(['websocket-open', 'websocket-message']);
   });
 });
+
+describe('shapeDeepRecords v0.5.3', () => {
+  it('shapes beacon records as calls with bodies', () => {
+    const shaped = shapeDeepRecords({
+      raw: [
+        {
+          kind: 'beacon',
+          atMs: 700,
+          method: 'POST',
+          url: 'https://unagi.amazon.in/1/events/metrics?x=1',
+          status: null,
+          requestBody: 'event=pageview',
+          responseBody: null,
+          stack: '',
+        },
+      ],
+      baseline: [],
+      tokens: [],
+      capped: false,
+    });
+    expect(shaped.calls).toHaveLength(1);
+    expect(shaped.calls[0]?.channel).toBe('beacon');
+    expect(shaped.calls[0]?.requestBody).toBe('event=pageview');
+  });
+
+  it('carries baseline timestamps instead of zeroing them', () => {
+    const shaped = shapeDeepRecords({
+      raw: [],
+      baseline: [{ method: 'GET', url: 'https://www.amazon.in/s', status: 200, atMs: 1234 }],
+      tokens: [],
+      capped: false,
+    });
+    expect(shaped.calls[0]?.atMs).toBe(1234);
+  });
+
+  it('marks an address-suggestion call relevant via an endpoint token', () => {
+    const shaped = shapeDeepRecords({
+      raw: [
+        {
+          kind: 'fetch',
+          atMs: 50,
+          method: 'GET',
+          url: 'https://addresssuggest-eu.amazon.com/v1/lookup/places?q=560',
+          status: 200,
+          durationMs: 90,
+          requestBody: null,
+          responseBody: '{"places":[]}',
+          stack: '',
+        },
+      ],
+      baseline: [],
+      tokens: ['glow-ingress-block', 'addresssuggest'],
+      capped: false,
+    });
+    expect(shaped.calls[0]?.relevant).toBe(true);
+  });
+});

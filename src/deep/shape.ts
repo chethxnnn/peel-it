@@ -40,6 +40,8 @@ export interface BaselineEntry {
   /** Scrubbed URL. */
   url: string;
   status: number | null;
+  /** Milliseconds since the watch started, when the worker knows it. */
+  atMs?: number;
 }
 
 const BODY_CAP = 1500;
@@ -144,11 +146,12 @@ export function shapeDeepRecords(input: {
         events.push({ kind: 'recorder', detail: 'Deep Watch recorder installed in the page.', atMs });
         break;
       case 'fetch':
+      case 'beacon':
       case 'xhr': {
         const url = shapeUrl(record.url ?? '');
         const corroborated = takeBaseline(record.method ?? 'GET', url);
         const call: DeepCall = {
-          channel: record.kind,
+          channel: record.kind as DeepCall['channel'],
           method: record.method ?? 'GET',
           url,
           status: record.status ?? corroborated?.status ?? null,
@@ -206,7 +209,7 @@ export function shapeDeepRecords(input: {
       requestBody: null,
       responseBody: null,
       stackTop: null,
-      atMs: 0,
+      atMs: leftover.atMs ?? 0,
       relevant: false,
     };
     call.relevant = isRelevant(call, input.tokens);

@@ -166,6 +166,29 @@ const MAX_RAW_BODY = 65536;
       /* the page keeps its fetch */
     }
 
+    // -- sendBeacon (telemetry's favourite: no response, fire and forget)
+    try {
+      const originalBeacon = navigator.sendBeacon?.bind(navigator);
+      if (typeof originalBeacon === 'function') {
+        navigator.sendBeacon = (url: string | URL, data?: BodyInit | null): boolean => {
+          push({
+            kind: 'beacon',
+            atMs: now(),
+            method: 'POST',
+            url: String(url),
+            status: null,
+            durationMs: null,
+            requestBody: bodyText(data ?? null),
+            responseBody: null,
+            stack: stackTop(),
+          });
+          return originalBeacon(url, data ?? null);
+        };
+      }
+    } catch {
+      /* the page keeps its beacons */
+    }
+
     // -- XMLHttpRequest ----------------------------------------------
     try {
       const proto = XMLHttpRequest.prototype;
