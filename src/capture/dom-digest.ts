@@ -263,6 +263,18 @@ export function relatedMatch(facts: RelatedFacts, tokens: string[]): boolean {
   return facts.hidden || facts.isTemplate || facts.empty;
 }
 
+/**
+ * Layout vocabulary, not identity: fragments every component system
+ * reuses (YouTube's style-scope classes being the live example) must
+ * never act as matching tokens, or half the document becomes a
+ * "relative" (found live 15 Nov 2026).
+ */
+const RELATED_STOPWORDS = new Set([
+  'style', 'scope', 'content', 'contents', 'container', 'wrapper',
+  'element', 'component', 'renderer', 'manager', 'items', 'inner',
+  'outer', 'main', 'body', 'header', 'footer',
+]);
+
 /** Distinctive name fragments of the component root, for matching. */
 function relatedTokens(rootEl: Element): string[] {
   const raw = [
@@ -273,9 +285,13 @@ function relatedTokens(rootEl: Element): string[] {
   const tokens = new Set<string>();
   for (const value of raw) {
     for (const fragment of value.toLowerCase().split(/[^a-z0-9]+/)) {
-      if (fragment.length >= 5) tokens.add(fragment);
+      if (fragment.length >= 5 && !RELATED_STOPWORDS.has(fragment)) {
+        tokens.add(fragment);
+      }
     }
-    if (value.length >= 8) tokens.add(value.toLowerCase());
+    if (value.length >= 8 && !RELATED_STOPWORDS.has(value.toLowerCase())) {
+      tokens.add(value.toLowerCase());
+    }
   }
   return [...tokens];
 }

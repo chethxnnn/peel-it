@@ -116,6 +116,7 @@ export interface VisualSpecInput {
 }
 
 const INVENTORY_CAP = 40;
+const MEDIA_CAP = 10;
 const TRANSPARENT = new Set(['rgba(0, 0, 0, 0)', 'transparent']);
 
 function px(n: number): number {
@@ -163,6 +164,14 @@ function rowCounts(elements: MeasuredElement[]): number[] {
   return rows.sort((a, b) => a.y - b.y).map((r) => r.count);
 }
 
+/** The one-line phrasing of a sprite/image fact, shared by the
+ *  inventory lines and the media section. */
+export function spriteText(sprite: SpriteFact): string {
+  return sprite.kind === 'background'
+    ? `sprite: ${sprite.image} at ${sprite.position}, size ${sprite.size} (crop these coordinates from the sheet, or substitute an icon of this box size)`
+    : `image: ${sprite.image} (natural ${sprite.size})`;
+}
+
 function describeElement(el: MeasuredElement): string {
   const parts: string[] = [];
   const label = el.id ? `<${el.tag}#${el.id}>` : `<${el.tag}>`;
@@ -181,13 +190,7 @@ function describeElement(el: MeasuredElement): string {
     }
   }
   if (el.href !== null) parts.push(`links to ${el.href}`);
-  if (el.sprite !== null) {
-    parts.push(
-      el.sprite.kind === 'background'
-        ? `sprite: ${el.sprite.image} at ${el.sprite.position}, size ${el.sprite.size} (crop these coordinates from the sheet, or substitute an icon of this box size)`
-        : `image: ${el.sprite.image} (natural ${el.sprite.size})`,
-    );
-  }
+  if (el.sprite !== null) parts.push(spriteText(el.sprite));
   return `- ${parts.join(' - ')}`;
 }
 
@@ -242,6 +245,23 @@ export function buildVisualSpec(input: VisualSpecInput): string {
       lines.push(
         `- ... and ${inventory.length - INVENTORY_CAP} more elements in reading order.`,
       );
+    }
+  }
+
+  // Media: image/sprite-bearing elements get their own lines. The
+  // inventory above only lists text-bearing and interactive
+  // elements, which silently dropped every thumbnail in a media
+  // feed (found live 15 Nov 2026: a YouTube home capture with 498
+  // intersecting elements surfaced zero image facts).
+  const media = elements.filter((el) => el.sprite !== null);
+  if (media.length > 0) {
+    lines.push(`Images and sprites (${media.length}):`);
+    for (const el of media.slice(0, MEDIA_CAP)) {
+      const label = el.id ? `<${el.tag}#${el.id}>` : `<${el.tag}>`;
+      lines.push(`- ${label} - ${px(el.rect.width)} x ${px(el.rect.height)} px - ${spriteText(el.sprite as SpriteFact)}`);
+    }
+    if (media.length > MEDIA_CAP) {
+      lines.push(`- ... and ${media.length - MEDIA_CAP} more image elements.`);
     }
   }
 

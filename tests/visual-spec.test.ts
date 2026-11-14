@@ -199,3 +199,28 @@ describe('colorToHex', () => {
     expect(colorToHex('currentcolor')).toBe('currentcolor');
   });
 });
+
+describe('buildVisualSpec media section (v0.6.1)', () => {
+  it('surfaces image facts for elements the inventory would skip', () => {
+    const thumb = el({
+      tag: 'img',
+      id: 'img',
+      rect: { x: 0, y: 0, width: 360, height: 202 },
+      sprite: {
+        kind: 'img',
+        image: 'https://i.ytimg.com/vi/abc123/hqdefault.jpg',
+        position: 'img element',
+        size: '480 x 360 px',
+      },
+    });
+    const spec = buildVisualSpec({
+      selection: { x: 0, y: 0, width: 400, height: 300 },
+      viewport: { width: 1280, height: 720 },
+      elements: [thumb],
+      totalIntersecting: 1,
+      context: { landmarks: [], headingAbove: null, pageTitle: 'T' },
+    });
+    expect(spec).toContain('Images and sprites (1):');
+    expect(spec).toContain('https://i.ytimg.com/vi/abc123/hqdefault.jpg');
+  });
+});
