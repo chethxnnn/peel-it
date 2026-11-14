@@ -28,6 +28,54 @@ function ownText(el: Element): string {
   return collapseText(text).slice(0, MAX_NODE_TEXT_CHARS);
 }
 
+const SEMANTIC_ATTRS = [
+  'action', 'method', 'name', 'type', 'href', 'placeholder',
+  'aria-label', 'role', 'for', 'alt', 'title',
+];
+const MAX_ATTRS = 9;
+const MAX_ATTR_CHARS = 120;
+const DORMANT_PATTERN = /(attach|suggest|dropdown|popover|results|listbox|autocomplete|overlay|modal)/i;
+
+/**
+ * Curated semantic attributes for one element. `value` is excluded on
+ * purpose: it holds user text, not structure. data-* hooks are capped
+ * at three - they are framework wiring, and nine attributes per node
+ * is the readability ceiling for the digest.
+ */
+function semanticAttrs(el: Element): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  for (const name of SEMANTIC_ATTRS) {
+    const value = el.getAttribute(name);
+    if (value !== null && value !== '') {
+      attrs[name] = value.slice(0, MAX_ATTR_CHARS);
+      if (Object.keys(attrs).length >= MAX_ATTRS) return attrs;
+    }
+  }
+  let dataCount = 0;
+  for (const name of el.getAttributeNames()) {
+    if (!name.startsWith('data-') || dataCount >= 3) continue;
+    const value = el.getAttribute(name);
+    if (value !== null && value !== '') {
+      attrs[name] = value.slice(0, MAX_ATTR_CHARS);
+      dataCount += 1;
+      if (Object.keys(attrs).length >= MAX_ATTRS) break;
+    }
+  }
+  return attrs;
+}
+
+/**
+ * A dormant container: no children, no text, but an id or class that
+ * names it as a mount point. Page code fills these at interaction
+ * time (suggestion lists, popovers), so the digest flags them instead
+ * of letting them read as meaningless empty divs.
+ */
+function isDormant(el: Element, text: string): boolean {
+  if (el.children.length > 0 || text !== '') return false;
+  const marker = `${el.id} ${[...el.classList].join(' ')}`;
+  return DORMANT_PATTERN.test(marker);
+}
+
 function serialize(el: Element, depth: number): DomDigestNode {
   const children: DomDigestNode[] = [];
   let truncatedChildren = 0;
@@ -47,11 +95,14 @@ function serialize(el: Element, depth: number): DomDigestNode {
       (child) => !SKIP_TAGS.has(child.tagName),
     ).length;
   }
+  const text = ownText(el);
   return {
     tag: el.tagName.toLowerCase(),
     id: el.id !== '' ? el.id : null,
     classes: [...el.classList].slice(0, 4),
-    text: ownText(el),
+    attrs: semanticAttrs(el),
+    dormant: isDormant(el, text),
+    text,
     children,
     truncatedChildren,
   };

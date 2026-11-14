@@ -5,6 +5,13 @@ const JWT =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c';
 
 describe('redactSecrets', () => {
+  it('masks JSON-style assignments in API bodies', () => {
+    const out = redactSecrets('{"api_key": "supersecretvalue", "access_token": "tok123456", "city": "Bengaluru"}');
+    expect(out).not.toContain('supersecretvalue');
+    expect(out).not.toContain('tok123456');
+    expect(out).toContain('Bengaluru');
+  });
+
   it('masks JWTs', () => {
     const out = redactSecrets(`const key = "${JWT}";`);
     expect(out).not.toContain(JWT);

@@ -241,6 +241,15 @@ function jobPhases(job: CaptureJob): PhaseRow[] {
     });
   }
 
+  if (job.evidence.deepWatch) {
+    const watch = job.evidence.deepWatch;
+    rows.push({
+      label: 'Deep Watch',
+      detail: `${watch.totals.allCalls} calls observed, ${watch.totals.relevantCalls} matched to this component; sections 2.9 and 2.10 are in the file`,
+      tone: 'ok',
+    });
+  }
+
   rows.push(
     job.markdown !== null && job.mdFileName !== null
       ? { label: 'Magic MD', detail: `${job.mdFileName} written`, tone: 'ok' }

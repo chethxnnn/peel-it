@@ -18,7 +18,7 @@ import { redactSecrets } from './redact';
 export interface Recipe {
   id: string;
   label: string;
-  table: 1 | 2 | 3 | 'simulation';
+  table: 1 | 2 | 3 | 'simulation' | 'component';
   /**
    * Markers, searched in order. Strings match literally; RegExps match
    * by pattern. PRECISION RULE (learned from a live false positive,
@@ -117,6 +117,41 @@ export function runRecipes(
       boundary: { filesSearched: files.length, bytesSearched },
     };
   });
+}
+
+const MAX_COMPONENT_RECIPES = 8;
+
+/**
+ * The component recipe group (Phase 2 static depth): one search per
+ * component token, answering the question every reader asks of a
+ * static capture - WHICH bundle implements this component, and what
+ * code sits around it. Tokens obey the same precision rule as every
+ * recipe: at least 5 characters (componentTokens already enforces
+ * this), matched literally - ids and classes survive minification
+ * because the DOM itself references them.
+ *
+ * The group closes with a suggestion/autocomplete endpoint probe:
+ * URL-shaped strings whose path names a suggestion service. Anchored
+ * to quote-delimited URL shapes so the bare word "suggest" in prose
+ * or identifiers cannot produce a false hit.
+ */
+export function componentRecipes(tokens: string[]): Recipe[] {
+  const recipes: Recipe[] = tokens.slice(0, MAX_COMPONENT_RECIPES).map((token) => ({
+    id: `component:${token}`,
+    label: `Component code: "${token}"`,
+    table: 'component' as const,
+    markers: [token],
+  }));
+  recipes.push({
+    id: 'component:suggestion-endpoint',
+    label: 'Suggestion / autocomplete endpoint strings',
+    table: 'component',
+    markers: [
+      /["']https?:\/\/[^"'\s]*(suggest|autocomplete)[^"'\s]*["']/i,
+      /["'][^"'\s]*\/(suggest|suggestions|autocomplete)[^"'\s]*["']/i,
+    ],
+  });
+  return recipes;
 }
 
 const ORIGIN_PATTERN = /https:\/\/[a-zA-Z0-9.-]+(?::\d{1,5})?/g;

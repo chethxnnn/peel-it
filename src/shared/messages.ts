@@ -32,6 +32,13 @@ export interface RunRecipesMessage {
   scriptUrls: string[];
   /** The page origin, excluded from the extracted API origins. */
   pageOrigin: string;
+  /**
+   * The peeled component's own tokens (root id, classes, child ids),
+   * for the component recipe group: which bundle implements this
+   * component, and what sits next to its code. Optional for backward
+   * compatibility with older content scripts.
+   */
+  componentTokens?: string[];
 }
 
 export type RunRecipesResponse =
@@ -72,13 +79,72 @@ export interface SaveCaptureResponse {
   mdFileName: string | null;
 }
 
+// -- Deep Watch (Phase 2) ----------------------------------------------
+
+/** Panel -> worker: start a Deep Watch for a finished job. */
+export interface DeepStartMessage {
+  type: 'peel:deep-start';
+  jobId: string;
+}
+
+/** Panel (or the on-page chip, via content) -> worker: stop + harvest. */
+export interface DeepStopMessage {
+  type: 'peel:deep-stop';
+  jobId: string;
+}
+
+export interface DeepStartStopResponse {
+  ok: boolean;
+  error: string | null;
+}
+
+/** Boot script -> worker: the arm token for the sender's tab. */
+export interface DeepTokenRequestMessage {
+  type: 'peel:deep-token-request';
+}
+
+export interface DeepTokenResponse {
+  token: string | null;
+}
+
+/** Worker -> content: begin the watch UI + interaction recording. */
+export interface DeepBeginMessage {
+  type: 'peel:deep-begin';
+  jobId: string;
+  token: string;
+  /** Digest root id of the peeled component (null when unknown). */
+  rootId: string | null;
+  /** The capture's selection rect, to re-find the component. */
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+/** Worker -> content: stop, harvest the page, hand everything back. */
+export interface DeepEndMessage {
+  type: 'peel:deep-end';
+  token: string;
+}
+
+export interface DeepEndResponse {
+  ok: boolean;
+  /** Raw page-world records (unshaped; the worker shapes them). */
+  rawRecords: unknown[];
+  /** Raw interaction log (unshaped), or null when no watch ran. */
+  interactions: unknown | null;
+  componentFound: boolean;
+}
+
 export type PeelMessage =
   | ToggleOverlayMessage
   | CaptureScreenshotMessage
   | RunRecipesMessage
   | JobStartedMessage
   | JobFailedMessage
-  | SaveCaptureMessage;
+  | SaveCaptureMessage
+  | DeepStartMessage
+  | DeepStopMessage
+  | DeepTokenRequestMessage
+  | DeepBeginMessage
+  | DeepEndMessage;
 
 function hasType(value: unknown, type: string): boolean {
   return (
@@ -108,7 +174,10 @@ export function isRunRecipesMessage(
   return (
     Array.isArray(msg.scriptUrls) &&
     msg.scriptUrls.every((u) => typeof u === 'string') &&
-    typeof msg.pageOrigin === 'string'
+    typeof msg.pageOrigin === 'string' &&
+    (msg.componentTokens === undefined ||
+      (Array.isArray(msg.componentTokens) &&
+        msg.componentTokens.every((t) => typeof t === 'string')))
   );
 }
 
@@ -132,6 +201,38 @@ export function isJobFailedMessage(
   if (!hasType(value, 'peel:job-failed')) return false;
   const msg = value as JobFailedMessage;
   return typeof msg.jobId === 'string' && typeof msg.error === 'string';
+}
+
+export function isDeepStartMessage(
+  value: unknown,
+): value is DeepStartMessage {
+  return hasType(value, 'peel:deep-start') && typeof (value as DeepStartMessage).jobId === 'string';
+}
+
+export function isDeepStopMessage(
+  value: unknown,
+): value is DeepStopMessage {
+  return hasType(value, 'peel:deep-stop') && typeof (value as DeepStopMessage).jobId === 'string';
+}
+
+export function isDeepTokenRequestMessage(
+  value: unknown,
+): value is DeepTokenRequestMessage {
+  return hasType(value, 'peel:deep-token-request');
+}
+
+export function isDeepBeginMessage(
+  value: unknown,
+): value is DeepBeginMessage {
+  if (!hasType(value, 'peel:deep-begin')) return false;
+  const msg = value as DeepBeginMessage;
+  return typeof msg.jobId === 'string' && typeof msg.token === 'string' && typeof msg.rect === 'object' && msg.rect !== null;
+}
+
+export function isDeepEndMessage(
+  value: unknown,
+): value is DeepEndMessage {
+  return hasType(value, 'peel:deep-end') && typeof (value as DeepEndMessage).token === 'string';
 }
 
 export function isSaveCaptureMessage(

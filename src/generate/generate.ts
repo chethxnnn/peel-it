@@ -338,6 +338,82 @@ function renderRecipeResults(evidence: Evidence): string {
   return lines.join('\n');
 }
 
+// -- Section 2.9 / 2.10 renderers (Deep Watch, Phase 2) ------------------
+
+const DEEP_CALL_ROW_CAP = 40;
+
+function renderDeepWatchCalls(evidence: Evidence): string {
+  const watch = evidence.deepWatch;
+  if (!watch) return 'Not run for this capture.';
+  const lines: string[] = [
+    `Watch window: ${watch.startedAt} to ${watch.endedAt}. Channels instrumented: ${watch.instrumentedChannels.join(', ')}. Page load covered: ${watch.coveredPageLoad ? 'yes (the watch was armed before a reload)' : 'no'}.`,
+    '',
+    watch.coverageNote,
+    '',
+    `Calls matched to this component: ${watch.totals.relevantCalls} of ${watch.totals.allCalls} observed.`,
+    '',
+    '| # | At (ms) | Channel | Method | URL | Status | Matched |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+  ];
+  const shown = watch.calls.slice(0, DEEP_CALL_ROW_CAP);
+  shown.forEach((call, i) => {
+    lines.push(
+      `| ${i + 1} | ${call.atMs} | ${call.channel} | ${call.method} | ${call.url} | ${call.status ?? '-'} | ${call.relevant ? 'yes' : 'no'} |`,
+    );
+  });
+  if (watch.calls.length > shown.length) {
+    lines.push(
+      '',
+      `... and ${watch.calls.length - shown.length} further calls, listed in full in the evidence JSON.`,
+    );
+  }
+  const detailed = watch.calls.filter((c) => c.relevant);
+  if (detailed.length > 0) {
+    lines.push('', 'Component-matched call details:');
+    detailed.forEach((call, i) => {
+      lines.push(
+        `${i + 1}. ${call.method} ${call.url} - status ${call.status ?? 'unknown'}${call.durationMs !== null ? `, ${call.durationMs} ms` : ''}, via ${call.channel}.`,
+      );
+      if (call.requestBody !== null) lines.push(`   Request body: ${call.requestBody}`);
+      if (call.responseBody !== null) lines.push(`   Response body: ${call.responseBody}`);
+      if (call.stackTop !== null) lines.push(`   Called from: ${call.stackTop}`);
+    });
+  }
+  return lines.join('\n');
+}
+
+function renderDeepWatchEvents(evidence: Evidence): string {
+  const watch = evidence.deepWatch;
+  if (!watch) return 'Not run for this capture.';
+  const lines: string[] = [];
+  if (watch.events.length > 0) {
+    lines.push('| At (ms) | Event | Detail |', '| --- | --- | --- |');
+    for (const event of watch.events) {
+      lines.push(`| ${event.atMs} | ${event.kind} | ${event.detail} |`);
+    }
+    lines.push('');
+  } else {
+    lines.push('No runtime events (geolocation, WebSocket) were observed during the watch.', '');
+  }
+  const it = watch.interactions;
+  lines.push(
+    `Interaction: ${it.clicksInComponent} click(s) inside the component, ${it.clicksElsewhere} elsewhere; ${it.inputsInComponent} input event(s) inside the component (values never recorded); ${it.mutationCount} DOM mutation batch(es) inside the component.`,
+  );
+  if (it.textChanges.length > 0) {
+    lines.push('', 'Visible text inside the component, as it changed:');
+    for (const change of it.textChanges) {
+      lines.push(`- "${change}"`);
+    }
+  }
+  if (it.componentHtmlAfter !== null) {
+    lines.push(
+      '',
+      `Component HTML after the watch (excerpt): ${it.componentHtmlAfter.slice(0, 400)}`,
+    );
+  }
+  return lines.join('\n');
+}
+
 // -- The engine ----------------------------------------------------------
 
 function stripSyncNote(template: string): string {
@@ -398,6 +474,8 @@ function slotValue(slotInner: string, evidence: Evidence): string {
   if (key.startsWith('NETWORK_SUMMARY')) return renderNetworkSummary(evidence);
   if (key.startsWith('STORAGE_HINTS')) return renderStorageHints(evidence);
   if (key.startsWith('RECIPE_RESULTS_TABLE')) return renderRecipeResults(evidence);
+  if (key.startsWith('DEEP_WATCH_CALLS')) return renderDeepWatchCalls(evidence);
+  if (key.startsWith('DEEP_WATCH_EVENTS')) return renderDeepWatchEvents(evidence);
   if (key === 'USER_NOTE') {
     return evidence.note.trim() !== ''
       ? shortNoteText(evidence.note)

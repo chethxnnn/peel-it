@@ -18,6 +18,7 @@ import {
   isSaveCaptureResponseShape,
 } from '../shared/messages';
 import { assembleEvidence } from './assemble';
+import { componentTokens } from '../deep/shape';
 import { buildDomDigest } from './dom-digest';
 import { classifyIntent } from './intent';
 import { measureSelection } from './measure';
@@ -245,11 +246,24 @@ export async function runCapture(
   ];
   let recipeReport: Evidence['recipeReport'] = null;
   try {
+    const childIds: string[] = [];
+    const collectIds = (node: import('../shared/evidence').DomDigestNode | null): void => {
+      if (node === null) return;
+      if (node.id !== null) childIds.push(node.id);
+      for (const child of node.children) collectIds(child);
+    };
+    collectIds(digest?.root ?? null);
     const recipes = await sendToWorker<RunRecipesResponse>(
       {
         type: 'peel:run-recipes',
         scriptUrls,
         pageOrigin: window.location.origin,
+        componentTokens: componentTokens({
+          rootId: digest?.root?.id ?? null,
+          rootClasses: digest?.root?.classes ?? [],
+          childIds,
+          note: request.note,
+        }),
       },
       isRunRecipesResponseShape,
     );

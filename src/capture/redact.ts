@@ -18,8 +18,13 @@
 
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
 const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+// The separator group allows an optional closing quote after the key
+// so JSON bodies ("api_key": "value") are caught as well as JS-style
+// assignments (api_key = "value"). Bodies from real APIs are JSON;
+// the JS-only shape let JSON secrets through until the Phase 2 fuzz
+// round caught it (15 Nov 2026).
 const ASSIGNMENT_PATTERN =
-  /\b(api[_-]?key|api[_-]?secret|client[_-]?secret|secret|password|passwd|access[_-]?token|auth[_-]?token)\b(\s*[:=]\s*)(["'])([^"']{4,})\3/gi;
+  /\b(api[_-]?key|api[_-]?secret|client[_-]?secret|secret|password|passwd|access[_-]?token|auth[_-]?token|token)\b(["']?\s*[:=]\s*)(["'])([^"']{4,})\3/gi;
 const LONG_HEX_PATTERN = /\b[0-9a-fA-F]{32,}\b/g;
 const LONG_BASE64_PATTERN = /\b[A-Za-z0-9+/]{40,}={0,2}\b/g;
 

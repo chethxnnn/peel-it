@@ -1,4 +1,4 @@
-import { extractApiOrigins, runRecipes, type CorpusFile } from '../capture/recipes';
+import { RECIPES, componentRecipes, extractApiOrigins, runRecipes, type CorpusFile } from '../capture/recipes';
 import { generateMagicMd } from '../generate/generate';
 import {
   JOBS_INDEX_KEY,
@@ -13,16 +13,35 @@ import {
 } from '../shared/evidence';
 import {
   isCaptureScreenshotMessage,
+  isDeepStartMessage,
+  isDeepStopMessage,
+  isDeepTokenRequestMessage,
   isJobFailedMessage,
   isJobStartedMessage,
   isRunRecipesMessage,
   isSaveCaptureMessage,
   type CaptureScreenshotResponse,
+  type DeepEndResponse,
+  type DeepStartStopResponse,
+  type DeepTokenResponse,
   type JobAckResponse,
   type RunRecipesResponse,
   type SaveCaptureResponse,
   type ToggleOverlayMessage,
 } from '../shared/messages';
+import {
+  deepArmKey,
+  type DeepArm,
+  type DeepWatch,
+} from '../shared/evidence';
+import {
+  componentTokens,
+  shapeDeepRecords,
+  shapeUrl,
+  type BaselineEntry,
+  type RawDeepRecord,
+} from '../deep/shape';
+import { summarizeInteractions, type RawInteractionLog } from '../deep/interactions';
 
 /**
  * Peel It background service worker.
@@ -187,9 +206,14 @@ async function fetchOne(
   }
 }
 
+function recipesWithComponent(tokens: string[]) {
+  return [...RECIPES, ...componentRecipes(tokens)];
+}
+
 async function handleRunRecipes(
   scriptUrls: string[],
   pageOrigin: string,
+  tokens: string[] = [],
 ): Promise<RunRecipesResponse> {
   try {
     const unique = [...new Set(scriptUrls)].slice(0, MAX_FETCH_FILES);
@@ -220,7 +244,7 @@ async function handleRunRecipes(
     }
 
     const report: RecipeReport = {
-      results: runRecipes(corpus),
+      results: runRecipes(corpus, [...recipesWithComponent(tokens)]),
       apiOrigins: extractApiOrigins(
         corpus.map((f) => f.text),
         pageOrigin,
@@ -391,6 +415,296 @@ async function handleSaveCapture(
   return { ok: true, error: null, mdFileName };
 }
 
+// -- Deep Watch (Phase 2) ------------------------------------------------
+//
+// A Deep Watch arms one tab for one finished job: the page-world
+// recorder is registered for the tab's origin at document_start, the
+// tab reloads (so load-time calls are recorded too), the content
+// script watches the user's interaction with the component, and the
+// extension's own webRequest listeners keep an extension-grade
+// baseline (method, URL, status) for cross-checking. On stop,
+// everything is shaped (redaction, truncation, relevance) and merged
+// into the job's evidence; the Magic MD is regenerated in place.
+
+const DEEP_BOOT_ID = 'peel-deep-boot';
+const DEEP_RECORDER_ID = 'peel-deep-recorder';
+const BASELINE_CAP = 400;
+
+const baselineByTab = new Map<string, Map<string, BaselineEntry & { seen: number }>>();
+
+function baselineFor(tabId: number): Map<string, BaselineEntry & { seen: number }> {
+  const key = String(tabId);
+  let map = baselineByTab.get(key);
+  if (!map) {
+    map = new Map();
+    baselineByTab.set(key, map);
+  }
+  return map;
+}
+
+async function armForTab(tabId: number): Promise<DeepArm | null> {
+  const stored = await chrome.storage.session.get(deepArmKey(tabId));
+  const arm = stored[deepArmKey(tabId)] as DeepArm | undefined;
+  return arm ?? null;
+}
+
+async function anyArm(): Promise<DeepArm | null> {
+  const all = await chrome.storage.session.get(null);
+  for (const [key, value] of Object.entries(all)) {
+    if (key.startsWith('peel:deep-arm:')) return value as DeepArm;
+  }
+  return null;
+}
+
+// webRequest baseline listeners: registered once, active only while
+// an arm exists for the tab. Observation only (no blocking).
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    void armForTab(details.tabId).then((arm) => {
+      if (!arm) return;
+      const map = baselineFor(details.tabId);
+      if (map.size >= BASELINE_CAP) {
+        const first = map.keys().next().value;
+        if (first !== undefined) map.delete(first);
+      }
+      map.set(details.requestId, {
+        method: details.method,
+        url: shapeUrl(details.url),
+        status: null,
+        seen: Date.now(),
+      });
+    });
+  },
+  { urls: ['<all_urls>'] },
+);
+chrome.webRequest.onCompleted.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    const entry = baselineByTab.get(String(details.tabId))?.get(details.requestId);
+    if (entry) entry.status = details.statusCode;
+  },
+  { urls: ['<all_urls>'] },
+);
+chrome.webRequest.onErrorOccurred.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    baselineByTab.get(String(details.tabId))?.delete(details.requestId);
+  },
+  { urls: ['<all_urls>'] },
+);
+
+/** Built paths of the never-matching manifest entries (boot + recorder). */
+function deepScriptPaths(): { boot: string; recorder: string } | null {
+  const manifest = chrome.runtime.getManifest();
+  let boot: string | null = null;
+  let recorder: string | null = null;
+  for (const entry of manifest.content_scripts ?? []) {
+    if (!(entry.matches ?? []).some((m) => m.includes('peel-it.invalid'))) continue;
+    const js = (entry.js ?? [])[0];
+    if (!js) continue;
+    if ((entry as { world?: string }).world === 'MAIN') recorder = js;
+    else boot = js;
+  }
+  return boot !== null && recorder !== null ? { boot, recorder } : null;
+}
+
+async function loadJob(jobId: string): Promise<CaptureJob | null> {
+  const stored = await chrome.storage.session.get(jobStorageKey(jobId));
+  const record = stored[jobStorageKey(jobId)] as StoredJobRecord | undefined;
+  if (!record || isCaptureStub(record)) return null;
+  return record;
+}
+
+function newToken(): string {
+  return `peel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function handleDeepStart(jobId: string): Promise<DeepStartStopResponse> {
+  try {
+    const job = await loadJob(jobId);
+    if (!job) return { ok: false, error: 'That capture is no longer in this session.' };
+    if (await anyArm()) {
+      return { ok: false, error: 'A Deep Watch is already running. Stop it first.' };
+    }
+    const jobUrl = job.evidence.captureFacts.url;
+    const tabs = await chrome.tabs.query({});
+    const tab =
+      tabs.find((t) => t.active && t.url === jobUrl) ??
+      tabs.find((t) => t.url === jobUrl);
+    if (!tab || tab.id === undefined) {
+      return { ok: false, error: 'Open the captured page in a tab first, then start the watch.' };
+    }
+    const paths = deepScriptPaths();
+    if (!paths) return { ok: false, error: 'Deep Watch scripts are missing from this build.' };
+    const originPattern = `${new URL(jobUrl).origin}/*`;
+    const arm: DeepArm = {
+      jobId,
+      tabId: tab.id,
+      token: newToken(),
+      startedAt: new Date().toISOString(),
+      reloaded: true,
+    };
+    await chrome.storage.session.set({ [deepArmKey(tab.id)]: arm });
+    baselineByTab.delete(String(tab.id));
+    try {
+      await chrome.scripting.unregisterContentScripts({ ids: [DEEP_BOOT_ID, DEEP_RECORDER_ID] });
+    } catch {
+      // Nothing was registered: fine.
+    }
+    await chrome.scripting.registerContentScripts([
+      {
+        id: DEEP_BOOT_ID,
+        js: [paths.boot],
+        matches: [originPattern],
+        runAt: 'document_start',
+        world: 'ISOLATED',
+        persistAcrossSessions: false,
+      },
+      {
+        id: DEEP_RECORDER_ID,
+        js: [paths.recorder],
+        matches: [originPattern],
+        runAt: 'document_start',
+        world: 'MAIN',
+        persistAcrossSessions: false,
+      },
+    ]);
+    await chrome.tabs.reload(tab.id);
+    // Begin the interaction watch once the reload settles. The wait
+    // is best-effort: if the load event never reaches us, begin
+    // anyway after a grace period - a late begin still records the
+    // interaction half, and the coverage note says what happened.
+    const begin = async (): Promise<void> => {
+      const fresh = await loadJob(jobId);
+      if (!fresh) return;
+      try {
+        await chrome.tabs.sendMessage(tab.id!, {
+          type: 'peel:deep-begin',
+          jobId,
+          token: arm.token,
+          rootId: fresh.evidence.domDigest.root?.id ?? null,
+          rect: fresh.evidence.captureFacts.selection.rect,
+        });
+      } catch {
+        // The content script may have been blocked on this page.
+      }
+    };
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        chrome.tabs.onUpdated.removeListener(listener);
+        resolve();
+      }, 15000);
+      const listener = (tabId: number, info: chrome.tabs.TabChangeInfo): void => {
+        if (tabId === tab.id && info.status === 'complete') {
+          clearTimeout(timer);
+          chrome.tabs.onUpdated.removeListener(listener);
+          resolve();
+        }
+      };
+      chrome.tabs.onUpdated.addListener(listener);
+    });
+    await begin();
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Deep Watch could not start.' };
+  }
+}
+
+async function handleDeepStop(jobId: string): Promise<DeepStartStopResponse> {
+  try {
+    const arm = await anyArm();
+    if (!arm || arm.jobId !== jobId) {
+      return { ok: false, error: 'No Deep Watch is running for this capture.' };
+    }
+    const job = await loadJob(jobId);
+    if (!job) return { ok: false, error: 'That capture is no longer in this session.' };
+
+    let endResponse: DeepEndResponse | null = null;
+    try {
+      endResponse = (await chrome.tabs.sendMessage(arm.tabId, {
+        type: 'peel:deep-end',
+        token: arm.token,
+      })) as DeepEndResponse;
+    } catch {
+      endResponse = null; // tab closed or navigated: baseline-only harvest
+    }
+
+    const childIds: string[] = [];
+    const collectIds = (node: CaptureJob['evidence']['domDigest']['root']): void => {
+      if (node === null) return;
+      if (node.id !== null) childIds.push(node.id);
+      for (const child of node.children) collectIds(child);
+    };
+    collectIds(job.evidence.domDigest.root);
+    const tokens = componentTokens({
+      rootId: job.evidence.domDigest.root?.id ?? null,
+      rootClasses: job.evidence.domDigest.root?.classes ?? [],
+      childIds,
+      note: job.evidence.note,
+    });
+
+    const baseline = [...(baselineByTab.get(String(arm.tabId))?.values() ?? [])].map(
+      ({ method, url, status }) => ({ method, url, status }),
+    );
+    const raw = (endResponse?.rawRecords ?? []) as RawDeepRecord[];
+    const shaped = shapeDeepRecords({
+      raw,
+      baseline,
+      tokens,
+      capped: false,
+    });
+    const interactions = summarizeInteractions(
+      (endResponse?.interactions as RawInteractionLog | null) ?? {
+        clicksInComponent: 0,
+        clicksElsewhere: 0,
+        inputsInComponent: 0,
+        mutationCount: 0,
+        textChanges: [],
+        componentHtmlBefore: null,
+        componentHtmlAfter: null,
+      },
+    );
+    const harvested = endResponse !== null && endResponse.ok;
+    const deepWatch: DeepWatch = {
+      startedAt: arm.startedAt,
+      endedAt: new Date().toISOString(),
+      instrumentedChannels: ['fetch', 'xhr', 'websocket', 'geolocation', 'webrequest'],
+      coveredPageLoad: arm.reloaded && harvested,
+      coverageNote: harvested
+        ? 'Deep Watch was armed before a page reload, so load-time and interaction-time calls are both in scope. Page-world records (fetch, XHR, WebSocket, geolocation) are page-grade observations; the webRequest rows are extension-grade. Absence of a call means it did not pass through an instrumented channel during the watch window - it is not proof the page never makes it.'
+        : 'The page-side harvest was unavailable (the tab closed or navigated before Stop). Only the extension-grade webRequest baseline survived; treat page-world channels as unobserved for this watch.',
+      calls: shaped.calls,
+      events: shaped.events,
+      interactions,
+      totals: shaped.totals,
+    };
+    job.evidence = { ...job.evidence, deepWatch };
+    const { markdown, fileName } = generateMagicMd(job.evidence);
+    job.markdown = markdown;
+    job.mdFileName = fileName;
+    await chrome.storage.session.set({ [jobStorageKey(jobId)]: job });
+    baselineByTab.delete(String(arm.tabId));
+    await chrome.storage.session.remove(deepArmKey(arm.tabId));
+    try {
+      await chrome.scripting.unregisterContentScripts({ ids: [DEEP_BOOT_ID, DEEP_RECORDER_ID] });
+    } catch {
+      // Already unregistered: fine.
+    }
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Deep Watch could not stop cleanly.' };
+  }
+}
+
+async function handleDeepTokenRequest(
+  sender: chrome.runtime.MessageSender,
+): Promise<DeepTokenResponse> {
+  if (sender.tab?.id === undefined) return { token: null };
+  const arm = await armForTab(sender.tab.id);
+  return { token: arm ? arm.token : null };
+}
+
 // -- Message routing ----------------------------------------------------
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -399,7 +713,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (isRunRecipesMessage(message)) {
-    void handleRunRecipes(message.scriptUrls, message.pageOrigin).then(
+    void handleRunRecipes(message.scriptUrls, message.pageOrigin, message.componentTokens ?? []).then(
       sendResponse,
     );
     return true;
@@ -419,6 +733,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (isSaveCaptureMessage(message)) {
     void handleSaveCapture(message.job).then(sendResponse);
+    return true;
+  }
+  if (isDeepStartMessage(message)) {
+    void handleDeepStart(message.jobId).then(sendResponse);
+    return true;
+  }
+  if (isDeepStopMessage(message)) {
+    void handleDeepStop(message.jobId).then(sendResponse);
+    return true;
+  }
+  if (isDeepTokenRequestMessage(message)) {
+    void handleDeepTokenRequest(sender).then(sendResponse);
     return true;
   }
   return false;

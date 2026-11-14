@@ -54,6 +54,20 @@ export interface DomDigestNode {
   tag: string;
   id: string | null;
   classes: string[];
+  /**
+   * Curated semantic attributes (Phase 2 static depth): form action
+   * and method, control name and type, href, placeholder, aria-label,
+   * role, and a few data-* hooks. The attribute `value` is never
+   * captured: it is user text, not structure.
+   */
+  attrs: Record<string, string>;
+  /**
+   * True for an empty element whose id or classes mark it as a mount
+   * point (attach / suggest / dropdown / popover / results / listbox
+   * / autocomplete / overlay / modal): a dormant container that page
+   * code fills at interaction time.
+   */
+  dormant: boolean;
   /** The element's own direct visible text, trimmed (may be ''). */
   text: string;
   children: DomDigestNode[];
@@ -133,8 +147,10 @@ export interface StorageHints {
 export interface RecipeResult {
   recipeId: string;
   label: string;
-  /** 1, 2 or 3 for the REA-5 tables, or the simulation probe group. */
-  table: 1 | 2 | 3 | 'simulation';
+  /** 1, 2 or 3 for the REA-5 tables, the simulation probe group, or
+   * the component group (searches for the peeled component's own
+   * ids and classes, Phase 2 static depth). */
+  table: 1 | 2 | 3 | 'simulation' | 'component';
   status: 'found' | 'not-found';
   /** Basename of the file the marker was found in (null if not found). */
   file: string | null;
@@ -184,6 +200,12 @@ export interface Evidence {
   storageHints: StorageHints;
   /** Null only when the recipe pass never ran (its warning says why). */
   recipeReport: RecipeReport | null;
+  /**
+   * Sections 2.9 + 2.10 - the Deep Watch session, when one ran for
+   * this capture (Phase 2). Absent on ordinary captures; the Magic MD
+   * renders the deep sections only when this is present.
+   */
+  deepWatch?: DeepWatch | null;
   /** Honest account of everything that degraded during this capture. */
   warnings: string[];
 }
@@ -248,4 +270,91 @@ export type StoredJobRecord = CaptureJob | CaptureStub;
 
 export function isCaptureStub(record: StoredJobRecord): record is CaptureStub {
   return (record as CaptureStub).kind === 'stub';
+}
+
+// -- Deep Watch (Phase 2, v0.5.0) --------------------------------------
+
+/**
+ * One network call observed during a Deep Watch session, after
+ * shaping: URLs scrubbed, bodies redacted and truncated, stack cut to
+ * its top frames. Channel 'webrequest' rows come from the extension's
+ * webRequest baseline (statuses and methods for every request,
+ * including subresources); 'fetch', 'xhr' and 'websocket' rows come
+ * from the page-world recorder and carry bodies and call stacks.
+ */
+export interface DeepCall {
+  channel: 'fetch' | 'xhr' | 'websocket' | 'webrequest';
+  method: string;
+  /** Scrubbed URL (query stripped, token-like runs cut). */
+  url: string;
+  status: number | null;
+  durationMs: number | null;
+  /** Redacted, truncated request body (null when none or unreadable). */
+  requestBody: string | null;
+  /** Redacted, truncated response body (null when none or unreadable). */
+  responseBody: string | null;
+  /** Top frames of the call-time stack, file:line form (null if none). */
+  stackTop: string | null;
+  /** Milliseconds since the watch started (performance.now clock). */
+  atMs: number;
+  /** True when the call matched the peeled component's tokens. */
+  relevant: boolean;
+}
+
+/** One runtime event observed during a Deep Watch session. */
+export interface DeepEvent {
+  kind: 'geolocation' | 'websocket-open' | 'websocket-message' | 'recorder';
+  /** Plain-words detail, already redacted (never coordinates). */
+  detail: string;
+  atMs: number;
+}
+
+/** What the user did to the component while the watch ran. */
+export interface DeepInteractions {
+  clicksInComponent: number;
+  clicksElsewhere: number;
+  inputsInComponent: number;
+  /** Notable visible text changes inside the component, redacted. */
+  textChanges: string[];
+  mutationCount: number;
+  /** Component outerHTML at watch start, shaped (null if unfound). */
+  componentHtmlBefore: string | null;
+  /** Component outerHTML at watch stop, shaped (null if unfound). */
+  componentHtmlAfter: string | null;
+}
+
+/**
+ * Section 2.9 + 2.10 - a Deep Watch session attached to a capture.
+ * Optional and additive: captures without a watch simply omit it, and
+ * the Magic MD renders the deep sections only when this is present.
+ */
+export interface DeepWatch {
+  startedAt: string;
+  endedAt: string;
+  /** Channels actually instrumented, e.g. ['fetch','xhr',...]. */
+  instrumentedChannels: string[];
+  /** Whether the recorder was live before the page (re)loaded. */
+  coveredPageLoad: boolean;
+  /** Honest scope note, carried into the MD. */
+  coverageNote: string;
+  calls: DeepCall[];
+  events: DeepEvent[];
+  interactions: DeepInteractions;
+  totals: { allCalls: number; relevantCalls: number };
+}
+
+/** Storage key of a tab's Deep Watch arm record (session storage). */
+export function deepArmKey(tabId: number): string {
+  return `peel:deep-arm:${tabId}`;
+}
+
+/** One armed Deep Watch, keyed by tab in chrome.storage.session. */
+export interface DeepArm {
+  jobId: string;
+  tabId: number;
+  /** Random per-watch token the page-world bridge must present. */
+  token: string;
+  startedAt: string;
+  /** True once the armed reload has happened (load coverage on). */
+  reloaded: boolean;
 }

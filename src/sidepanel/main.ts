@@ -41,6 +41,32 @@ const emptyEl: HTMLElement = emptyElRaw;
 
 /** Full records by id, for the copy/download actions. */
 let recordsById = new Map<string, StoredJobRecord>();
+
+/** Job id of the currently running Deep Watch, if any (panel state
+ * is derived from the arm records in session storage on each load). */
+let watchingJobId: string | null = null;
+
+async function refreshWatchState(): Promise<void> {
+  const all = await chrome.storage.session.get(null);
+  watchingJobId = null;
+  for (const [key, value] of Object.entries(all)) {
+    if (key.startsWith('peel:deep-arm:')) {
+      watchingJobId = (value as { jobId?: string }).jobId ?? null;
+    }
+  }
+}
+
+async function sendDeep(message: { type: string; jobId: string }): Promise<{ ok: boolean; error: string | null }> {
+  try {
+    const response: unknown = await chrome.runtime.sendMessage(message);
+    if (typeof response === 'object' && response !== null && typeof (response as { ok?: unknown }).ok === 'boolean') {
+      return response as { ok: boolean; error: string | null };
+    }
+    return { ok: false, error: 'The extension did not answer.' };
+  } catch {
+    return { ok: false, error: 'The extension did not answer.' };
+  }
+}
 /** Entry ids the user has expanded; expansion survives re-renders. */
 const expandedIds = new Set<string>();
 
@@ -53,6 +79,7 @@ async function loadRecords(): Promise<StoredJobRecord[]> {
   if (ids.length === 0) return [];
   const keys = ids.map(jobStorageKey);
   const stored = await chrome.storage.session.get(keys);
+  await refreshWatchState();
   const records: StoredJobRecord[] = [];
   for (const id of ids) {
     const value: unknown = stored[jobStorageKey(id)];
@@ -168,6 +195,34 @@ function buildActions(entry: EntryView): HTMLElement | null {
     void downloadEvidencePack(job);
   });
   actions.append(downloadPack);
+
+  // Deep Watch (Phase 2): a second, live pass over this capture's
+  // component. Hidden once a watch has been merged into the job.
+  if (!job.evidence.deepWatch) {
+    if (watchingJobId === job.id) {
+      const stop = el('button', 'action-button', 'Stop deep watch');
+      stop.type = 'button';
+      stop.addEventListener('click', () => {
+        stop.textContent = 'Stopping...';
+        void sendDeep({ type: 'peel:deep-stop', jobId: job.id }).then((res) => {
+          if (!res.ok) stop.textContent = res.error ?? 'Stop failed';
+        });
+      });
+      actions.append(stop);
+    } else if (watchingJobId === null) {
+      const start = el('button', 'action-button', 'Deep watch');
+      start.type = 'button';
+      start.addEventListener('click', () => {
+        start.textContent = 'Arming + reloading the page...';
+        void sendDeep({ type: 'peel:deep-start', jobId: job.id }).then((res) => {
+          if (!res.ok) {
+            start.textContent = res.error ?? 'Could not start';
+          }
+        });
+      });
+      actions.append(start);
+    }
+  }
 
   return actions;
 }

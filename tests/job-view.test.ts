@@ -67,7 +67,7 @@ function makeEvidence(overrides: Partial<Evidence> = {}): Evidence {
         classes: ['nav-searchbar'],
         text: '',
         children: [],
-        truncatedChildren: 0,
+        truncatedChildren: 0, attrs: {}, dormant: false,
       },
       rendered: 'form#nav-search',
       elementCount: 42,

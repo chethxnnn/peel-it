@@ -11,13 +11,14 @@ install and run REA for a deep investigation; plain chat tools (including
 mobile) follow the REA method embedded in the file over the captured
 evidence. Free, open-source, local: no backend, no API key, no account.
 
-> **Status: Step 4 of the build - the side panel.** Drag a region,
-> press **Peel it**, and Peel It captures the full evidence pack for
-> that region and generates the actual Magic MD from it. The MD
-> downloads as the primary artifact, with `evidence.json` and the
-> screenshot crop beside it. The side panel shows the single writing
-> line while a capture runs and keeps the session's captures as an
-> expandable history (see "What Step 4 adds").
+> **Status: v0.5.0 - Phase 2: Deep Watch.** Drag a region, press
+> **Peel it**, and Peel It captures the evidence and generates the
+> Magic MD (one file downloads; the evidence pack stays in the side
+> panel). On top of the Phase 1 pipeline, captures now carry static
+> depth (semantic attributes, dormant containers, component recipes
+> in section 2.8) and any capture can be given a **Deep Watch** from
+> the side panel: a live, instrumented second pass whose findings
+> land in sections 2.9 and 2.10 (see "What Phase 2 adds").
 
 ## Load it (unpacked)
 
@@ -222,6 +223,36 @@ chipped "Partial" when anything degraded.
   `chrome.storage.onChanged`, no polling). It never writes job data
   to `storage.local` or `storage.sync`, so Chrome closing clears
   the history with no cleanup code anywhere.
+
+## What Phase 2 adds
+
+- **Static depth, every capture.** The section 2.3 digest carries
+  semantic attributes (form `action`/`method`, control `name`/`type`,
+  `placeholder`, `aria-label`, `role`, a few `data-*` hooks; the
+  `value` attribute is never captured) and flags **dormant
+  containers**: empty elements whose id or class names them as mount
+  points (attach, suggest, dropdown, popover, results, listbox,
+  autocomplete), which page code fills at interaction time.
+- **Component recipes in section 2.8.** Beyond the framework tables,
+  the recipe pass now searches the bundles for the peeled component's
+  own ids and classes - which bundle implements this component, with
+  an excerpt - and for suggestion/autocomplete endpoint strings.
+- **Deep Watch, per capture.** From a finished capture's panel entry:
+  **Deep watch** arms the page and reloads it with a page-world
+  recorder live from the first byte (fetch, XHR, WebSocket and
+  geolocation calls; coordinates are never recorded), while an
+  isolated-world controller records your interaction with the
+  component (clicks, input events without values, mutations, visible
+  text changes) and the worker keeps an extension-grade webRequest
+  baseline (method, URL, status) to cross-check the page-grade
+  records. **Stop deep watch** (panel or the on-page chip) shapes
+  everything - URLs scrubbed, bodies redacted and truncated, stacks
+  cut to top frames, relevance judged against the component's tokens -
+  and merges it into the job; the regenerated MD gains sections 2.9
+  and 2.10. New permission: `webRequest` (observation only).
+- **Redaction fix.** The secret redactor now catches JSON-style
+  assignments (`"api_key": "..."`) in response bodies, not only
+  JS-style ones.
 
 ## What this build does NOT do (honest list)
 

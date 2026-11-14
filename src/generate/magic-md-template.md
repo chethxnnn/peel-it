@@ -323,6 +323,30 @@ may cite these rows as OBSERVED (extension-measured) evidence.*
 simulation-check probes (seed/sample markers, placement logic) · API origins extracted
 from bundle text · per-row excerpts ≤ 200 chars · search boundaries for negatives}}
 
+### 2.9 DEEP WATCH - NETWORK CALLS OBSERVED LIVE (only when a Deep Watch ran)
+*A Deep Watch is a second, deliberate pass: Peel It arms the page, reloads it with
+instrumentation live from the first byte, and records while the user interacts with
+the component. When this section is present it OUTRANKS section 2.6 for the watch
+window: these are real calls with methods, statuses, bodies and call stacks, not
+resource-timing shadows. Page-world records (fetch, XHR, WebSocket, geolocation)
+are page-grade observations - the page's own instrumented surface; webRequest rows
+are extension-grade. Bodies are redacted and truncated exactly as section 0.6
+requires. Geolocation is recorded as a CALL, never as coordinates.*
+{{DEEP_WATCH_CALLS: watch window + channels + coverage note - component-matched
+calls table (at ms, channel, method, URL, status) - per-call detail for matched
+calls (duration, request body, response body, call stack top) - totals}}
+
+### 2.10 DEEP WATCH - RUNTIME EVENTS AND INTERACTION (only when a Deep Watch ran)
+*What the user did to the component during the watch, and what the page did back:
+runtime events (geolocation calls, WebSocket open/messages), click and input
+counts inside vs outside the component, DOM mutations, and the component's
+visible text before and after. Input VALUES are never recorded. These rows are
+how an interaction question (what happens when I type, click, open) gets answered
+from evidence instead of convention.*
+{{DEEP_WATCH_EVENTS: runtime events table (at ms, kind, detail) - interaction
+counts - visible text changes - component HTML before/after excerpts}}
+
+
 ---
 
 ## §3 · INVESTIGATION PROGRAM - run your lane's section only
