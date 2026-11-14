@@ -7,11 +7,13 @@ import type {
 } from '../shared/evidence';
 import type {
   CaptureScreenshotResponse,
+  JobAckResponse,
   RunRecipesResponse,
   SaveCaptureResponse,
 } from '../shared/messages';
 import {
   isCaptureScreenshotResponseShape,
+  isJobAckResponseShape,
   isRunRecipesResponseShape,
   isSaveCaptureResponseShape,
 } from '../shared/messages';
@@ -59,7 +61,13 @@ export interface CaptureRequest {
   kind: SelectionKind;
 }
 
-/** The overlay hides itself for the screenshot and returns after. */
+/**
+ * Screenshot hooks. The overlay dismisses itself at Go, before the
+ * pipeline starts, so there is nothing left to hide: hideForScreenshot
+ * only needs to yield frames until the removal has painted, and
+ * restoreAfterScreenshot has nothing to restore. The hooks stay in
+ * the contract so the pipeline never assumes a UI exists.
+ */
 export interface CaptureHooks {
   hideForScreenshot: () => Promise<void>;
   restoreAfterScreenshot: () => void;
@@ -68,8 +76,6 @@ export interface CaptureHooks {
 export interface CaptureOutcome {
   jobId: string;
   evidence: Evidence;
-  /** The one line the card shows when the pipeline finishes. */
-  statusLine: string;
 }
 
 function newJobId(): string {
@@ -139,6 +145,26 @@ export async function runCapture(
     },
   };
 
+  // Tell the worker the capture has started, right now: it writes a
+  // stub record so the side panel can show its single "Writing your
+  // MD file..." line from the moment Go was pressed. This is a panel
+  // nicety only - if it fails, the capture proceeds regardless.
+  try {
+    await sendToWorker<JobAckResponse>(
+      {
+        type: 'peel:job-started',
+        jobId,
+        url: facts.url,
+        title: facts.title,
+        note: request.note,
+        startedAt: capturedAt,
+      },
+      isJobAckResponseShape,
+    );
+  } catch {
+    // The panel simply will not show the writing line for this job.
+  }
+
   // C2 + C3 + C4: measurements, digest, Visual Spec, style summary.
   let measured: ReturnType<typeof measureSelection> | null = null;
   try {
@@ -184,8 +210,8 @@ export async function runCapture(
     warnings.push('Storage hints failed.');
   }
 
-  // C1: screenshot. The overlay hides so the crop shows the page as
-  // the user saw it, not the dim and the card.
+  // C1: screenshot. The overlay dismissed itself at Go, so the crop
+  // shows the page exactly as the user saw it.
   let screenshotDataUrl: string | null = null;
   try {
     await hooks.hideForScreenshot();
@@ -284,45 +310,39 @@ export async function runCapture(
     mdFileName: null,
   };
   let saved = false;
-  let saveResponse: SaveCaptureResponse | null = null;
+  let saveError: string | null = null;
   try {
     const save = await sendToWorker<SaveCaptureResponse>(
       { type: 'peel:save-capture', job },
       isSaveCaptureResponseShape,
     );
-    saveResponse = save;
     saved = save.ok;
     if (!save.ok) {
-      warnings.push(`Save failed: ${save.error ?? 'unknown error'}`);
-      evidence.warnings = warnings;
+      saveError = save.error ?? 'unknown error';
     }
   } catch {
-    warnings.push('Save failed: the service worker did not answer.');
-    evidence.warnings = warnings;
+    saveError = 'the service worker did not answer';
   }
-
-  const externalScripts = scriptUrls.length;
-  const codeUnreadable =
-    externalScripts > 0 &&
-    (recipeReport === null || recipeReport.filesFetched.length === 0);
-  const mdSaved = saved && saveResponse?.mdFileName != null;
-  let statusLine: string;
   if (!saved) {
-    statusLine = 'Capture finished but could not be saved - see the side panel in a later step.';
-  } else if (mdSaved && (codeUnreadable || warnings.length > 0)) {
-    statusLine = 'Captured - partial MD saved.';
-  } else if (mdSaved) {
-    statusLine = 'Captured - MD file saved.';
-  } else if (codeUnreadable) {
-    // MD generation failed in the worker (its response carried no
-    // file name): fall back to the Step 2 evidence wording so the
-    // card never claims an MD that does not exist.
-    statusLine = "Could not read this page's code - partial capture saved.";
-  } else if (warnings.length > 0) {
-    statusLine = 'Captured - partial evidence saved.';
-  } else {
-    statusLine = 'Captured - evidence saved.';
+    warnings.push(`Save failed: ${saveError ?? 'unknown error'}.`);
+    evidence.warnings = warnings;
+    // Mark the stub failed so the panel lists this attempt honestly
+    // instead of showing a writing line that never resolves. If the
+    // worker is unreachable this fails too, and nothing more can be
+    // recorded - the panel then derives Interrupted from the stale
+    // stub, which is also the truth.
+    try {
+      await sendToWorker<JobAckResponse>(
+        { type: 'peel:job-failed', jobId, error: saveError ?? 'unknown error' },
+        isJobAckResponseShape,
+      );
+    } catch {
+      // Nothing further can be recorded about this failure.
+    }
   }
 
-  return { jobId, evidence, statusLine };
+  // There is deliberately no status line to return: the overlay
+  // dismissed itself at Go, and the side panel is the only surface
+  // that reports progress and results.
+  return { jobId, evidence };
 }

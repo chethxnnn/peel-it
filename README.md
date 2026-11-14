@@ -11,12 +11,13 @@ install and run REA for a deep investigation; plain chat tools (including
 mobile) follow the REA method embedded in the file over the captured
 evidence. Free, open-source, local: no backend, no API key, no account.
 
-> **Status: Step 3 of the build - the template engine.** Drag a region,
+> **Status: Step 4 of the build - the side panel.** Drag a region,
 > press **Peel it**, and Peel It captures the full evidence pack for
 > that region and generates the actual Magic MD from it. The MD
 > downloads as the primary artifact, with `evidence.json` and the
-> screenshot crop beside it. The side-panel history is Step 4 and is
-> not in this build yet (see "What this build does not do").
+> screenshot crop beside it. The side panel shows the single writing
+> line while a capture runs and keeps the session's captures as an
+> expandable history (see "What Step 4 adds").
 
 ## Load it (unpacked)
 
@@ -30,7 +31,7 @@ npm run build        # produces dist/
 3. Click **Load unpacked** and select the **`dist/`** folder of this repo.
 4. Pin "Peel It" from the extensions menu so the icon is visible.
 
-## Use Step 3
+## Use Step 4
 
 On any normal web page, do any of:
 
@@ -45,10 +46,12 @@ selection. Type a note if you have a question (it is optional - with no
 note, the capture is classified DEFAULT, the full analysis), then press
 **Peel it** (or Enter).
 
-The card shows one single line while the pipeline runs:
-**"Writing your MD file..."**. When it finishes, the line reports the
-result ("Captured - MD file saved.", or the honest partial variant
-"Captured - partial MD saved."). Three files download:
+The moment you press **Peel it**, the card disappears - the overlay
+dismisses itself exactly as if you had pressed Esc, and the capture
+continues headlessly in the page's content script, handing to the
+service worker as usual. Nothing about the pipeline lingers on the
+page: all progress and the result live in the side panel (see
+"Test the side panel" below). Three files download:
 
 - `<host>_<component>_<QUESTION>.md` - **the Magic MD itself**, the
   primary artifact (for example
@@ -68,6 +71,30 @@ result ("Captured - MD file saved.", or the honest partial variant
 
 Together the three files are the Evidence Pack the MD refers to.
 Dismiss the overlay with **Esc** or a click outside the selection.
+
+### Test the side panel
+
+Open the panel (click the **Peel It** toolbar icon's panel affordance,
+or the side-panel icon in Chrome's toolbar) and then:
+
+1. Run a capture on any page: drag, then click **Peel it**. The box
+   vanishes from the page immediately - nothing stays behind on the
+   website. Now open the side panel whenever you like: it shows one
+   single line while the pipeline runs, **"Writing your MD file..."** -
+   no phase rows, no percentages. The line is there from the first
+   moment because the capture writes a small stub record at Go time.
+2. When the capture finishes, the line settles into a history entry:
+   the component and host, your note, the time, and a status chip
+   (**Ready**, or **Partial** when any stage degraded - the entry
+   never pretends a partial capture was complete).
+3. Click the entry. It expands to the phases that actually ran, with
+   their real outcomes: screenshot size, elements measured, bundles
+   searched and recipes found, plus the job's warnings verbatim, and
+   the actions **Copy MD**, **Download MD again** and
+   **Copy evidence JSON**.
+4. Restart Chrome and reopen the panel: the history is gone. That is
+   by design - history lives only in `chrome.storage.session`, and
+   nothing is written to `storage.local` or `storage.sync`.
 
 ## What Step 2 does
 
@@ -116,8 +143,8 @@ cannot lose the capture:
   and downloads it with the evidence JSON and the screenshot.
 
 The pipeline is failure-honest: each stage is guarded, a failed stage
-records a warning in the evidence, and the card's result line says
-"partial" when anything degraded.
+records a warning in the evidence, and the side panel entry is
+chipped "Partial" when anything degraded.
 
 ## What Step 3 adds
 
@@ -156,11 +183,44 @@ records a warning in the evidence, and the card's result line says
 - The generated markdown is also stored inside the session job
   record, ready for the Step 4 panel to display and copy.
 
+## What Step 4 adds
+
+- **The side panel** (`src/sidepanel/`): the user's settled shape.
+  One single line, **"Writing your MD file..."**, while a capture is
+  in progress - it appears the moment **Peel it** is pressed because
+  the content script tells the worker (`peel:job-started`) and the
+  worker writes a small stub record; the full job replaces the stub
+  at save time. When the capture finishes, the line settles into a
+  history entry, newest first.
+- **The card ends at Go.** Pressing **Peel it** dismisses the
+  overlay immediately (the same removal as Esc); the capture engine
+  keeps running headlessly in the content script, which lives on in
+  the page after the overlay is gone, and hands to the service
+  worker exactly as before. The page shows no progress and no
+  result - the panel is the only surface for both.
+- **Expandable entries.** Clicking an entry reveals the pipeline
+  phases with their real outcomes, derived from the stored record by
+  the pure `src/sidepanel/job-view.ts` module: screenshot captured
+  or not, elements measured, digest root, resources and requests
+  counted, bundles searched (with byte totals) and recipes found,
+  and the Magic MD file name. A stage that produced nothing says so
+  plainly ("The recipe pass did not run for this capture"), and the
+  job's warnings are listed verbatim. Actions per entry: **Copy MD**,
+  **Download MD again**, **Copy evidence JSON**.
+- **Honest failure states.** A capture whose save fails is marked
+  failed (`peel:job-failed`) and listed with its error line instead
+  of vanishing. A stub still "capturing" two minutes after it
+  started can only mean the tab closed or navigated mid-capture or
+  the worker stopped answering, so the panel labels it
+  **Interrupted** and says why inside.
+- **Session-only, enforced by construction.** The panel reads and
+  listens to `chrome.storage.session` only (live updates via
+  `chrome.storage.onChanged`, no polling). It never writes job data
+  to `storage.local` or `storage.sync`, so Chrome closing clears
+  the history with no cleanup code anywhere.
+
 ## What this build does NOT do (honest list)
 
-- **No side-panel history yet.** Jobs are stored in session storage
-  but the panel still shows the Step 1 placeholder line. Step 4
-  renders the history and the expandable result.
 - **The network summary is an approximation, not a HAR.** It comes
   from Performance resource timing: request methods, status codes,
   headers and WebSocket handshakes are not visible there. The JSON
@@ -170,15 +230,16 @@ records a warning in the evidence, and the card's result line says
   listed in `recipeReport.failedFiles` and in `warnings`, and the
   affected recipes degrade to bounded negatives over whatever was
   fetched - they are never presented as proof of absence.
-- **Selection kind is "region" only.** Element-pick captures arrive
-  with the Step 4 UI work.
+- **Selection kind is "region" only.** Element-pick captures are
+  not built yet; the panel's label derivation already handles the
+  element label when one exists.
 - **No Bridge, no auto-delivery, no REA bootstrap.** All later steps.
 
 ## Develop
 
 ```sh
 npm run dev     # Vite watch build (reload the extension to pick up changes)
-npm test        # Vitest - pure-module unit tests (82 tests)
+npm test        # Vitest - pure-module unit tests (113 tests)
 npm run build   # typecheck (tsc --noEmit, strict) + production build
 ```
 
@@ -208,14 +269,18 @@ src/
   design/tokens.css              the design system, one source of truth
   shared/evidence.ts             the Evidence type (maps to MD sections 1 + 2)
   shared/messages.ts             worker <-> content message contract + guards
-  sidepanel/                     side panel page (placeholder status line)
+  sidepanel/index.html           side panel page shell
+  sidepanel/main.ts              panel wiring (storage reads, storage.onChanged)
+  sidepanel/job-view.ts          panel derivation from job records (pure) - unit-tested
+  sidepanel/panel.css            panel styles (tokens from design/tokens.css)
 tests/                           geometry, visual-spec, intent, recipes, redact,
-                                 assemble, storage-mask, generate (golden)
+                                 assemble, storage-mask, generate (golden), job-view
 scripts/make_icons.mjs           icon generator (pure Node, no dependencies)
 ```
 
 ## Roadmap (one line each)
 
-Step 4 - side panel: single-line progress, expandable result with
-the generated MD and a copy action, session-only history. Later -
-drop-in packs for projects, one-click delivery to a local agent.
+Steps 1-4 are built: overlay, capture engine, Magic MD generation,
+and the side panel with its single-line progress, expandable results
+and session-only history. Later - drop-in packs for projects,
+one-click delivery to a local agent.

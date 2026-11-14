@@ -205,3 +205,47 @@ export interface CaptureJob {
   /** The generated Magic MD file name (null when generation failed). */
   mdFileName: string | null;
 }
+
+// -- Session storage layout (chrome.storage.session only) -------------
+
+/** Index of job ids, in start order. */
+export const JOBS_INDEX_KEY = 'peel:jobs';
+
+/** Storage key of one job record (a CaptureStub or a CaptureJob). */
+export function jobStorageKey(id: string): string {
+  return `peel:job:${id}`;
+}
+
+/**
+ * The lightweight record written the moment a capture starts (Go is
+ * pressed), so the side panel can show its single "Writing your MD
+ * file..." line immediately. When the capture finishes, the worker
+ * replaces the stub with the full CaptureJob under the same key; when
+ * the save fails, the stub is rewritten with status 'failed' and the
+ * error, so the panel lists the attempt honestly instead of losing it.
+ *
+ * A stub still in 'capturing' state long after it started means the
+ * capture never finished (the tab closed mid-pipeline, or the worker
+ * stopped answering); the panel derives that stale case from
+ * startedAt and labels it Interrupted - see sidepanel/job-view.ts.
+ */
+export interface CaptureStub {
+  kind: 'stub';
+  id: string;
+  status: 'capturing' | 'failed';
+  /** ISO 8601 timestamp of the Go click. */
+  startedAt: string;
+  url: string;
+  title: string;
+  /** The user's note, verbatim ('' when none was typed). */
+  note: string;
+  /** For status 'failed': what went wrong, in plain words. */
+  error: string | null;
+}
+
+/** Anything that can sit under a job storage key. */
+export type StoredJobRecord = CaptureJob | CaptureStub;
+
+export function isCaptureStub(record: StoredJobRecord): record is CaptureStub {
+  return (record as CaptureStub).kind === 'stub';
+}

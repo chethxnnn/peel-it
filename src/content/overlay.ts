@@ -17,19 +17,16 @@ import overlayCss from './overlay.css?inline';
  * removing the host removes every trace of the overlay.
  *
  * States: idle (dim + hint) -> dragging (spotlight rect + size chip)
- * -> selected (rect stays, frosted note card appears) -> capturing
- * (the pipeline runs; the card shows the single status line) ->
- * captured (the line reports the result). Esc or a click on the dim
- * dismisses from any state except capturing, where dismissal waits
- * for the pipeline so its status is never lost mid-flight.
- *
- * Step 2: the card's Go button runs the capture engine
- * (src/capture/capture.ts) and the card's one status line is the
- * approved single-line UI: "Writing your MD file..." while working,
- * a result sentence when done. No phase rows, ever.
+ * -> selected (rect stays, frosted note card appears). Esc or a click
+ * on the dim dismisses. The card exists ONLY before Go: pressing
+ * "Peel it" dismisses the overlay immediately, with the same feel as
+ * Esc, and the capture engine (src/capture/capture.ts) continues
+ * headlessly in this content script - it never needed the overlay,
+ * only the frozen selection and note. All progress and the result
+ * live in the side panel; there is no status line on the page.
  */
 
-type OverlayState = 'idle' | 'dragging' | 'selected' | 'capturing' | 'captured';
+type OverlayState = 'idle' | 'dragging' | 'selected';
 
 /** Drags smaller than this (CSS px) count as clicks, not selections. */
 const MIN_SELECTION_PX = 6;
@@ -143,9 +140,6 @@ export class PeelOverlay {
 
   private handleKeyDown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
-      // While capturing, Esc waits: the pipeline owns the card until
-      // it reports, so its result line is never lost mid-flight.
-      if (this.state === 'capturing') return;
       // Removal is synchronous - dismissal lands well inside the 120ms
       // exit budget, with no animation gating it.
       event.preventDefault();
@@ -163,8 +157,7 @@ export class PeelOverlay {
 
   private handlePointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
-    if (this.state === 'capturing') return;
-    if (this.state === 'selected' || this.state === 'captured') {
+    if (this.state === 'selected') {
       // Clicking the card keeps it; clicking anywhere else dismisses.
       if (event.target instanceof Node && this.card.contains(event.target)) {
         return;
@@ -220,25 +213,29 @@ export class PeelOverlay {
   // -- capture ------------------------------------------------------
 
   /**
-   * Go: hand the frozen selection and the verbatim note to the capture
-   * engine. The card shows the single status line throughout - the
-   * internal pipeline stages are never surfaced as rows.
+   * Go: freeze the selection and the verbatim note, dismiss the
+   * overlay IMMEDIATELY (the exact same removal as Esc), then run
+   * the capture engine headlessly. The content script module lives
+   * on in the page after the overlay is gone, so in-page collection
+   * proceeds untouched and hands to the service worker as usual for
+   * bundles, MD generation and downloads. Progress and the result
+   * live only in the side panel: the stub the pipeline writes at Go
+   * time raises the panel's writing line, and the finished job (or
+   * the failure) lands in its history.
    */
   private handleGo = (): void => {
     if (this.state !== 'selected' || this.selection === null) return;
     const rect = { ...this.selection };
     const note = this.input.value;
-    this.state = 'capturing';
-    this.input.disabled = true;
-    this.goButton.disabled = true;
-    this.statusEl.textContent = 'Writing your MD file...';
+    this.destroy();
     void runCapture(
       { rect, note, kind: 'region' },
       {
         hideForScreenshot: async () => {
-          this.stage.style.visibility = 'hidden';
-          // Wait for the hidden state to actually paint before the
-          // worker photographs the tab, or the dim lands in the crop.
+          // Nothing to hide: the overlay is already gone. Still yield
+          // two frames so the removal has actually painted before the
+          // worker photographs the tab, or the dim would land in the
+          // crop.
           await new Promise<void>((resolve) => {
             requestAnimationFrame(() => {
               requestAnimationFrame(() => resolve());
@@ -246,21 +243,15 @@ export class PeelOverlay {
           });
         },
         restoreAfterScreenshot: () => {
-          this.stage.style.visibility = 'visible';
+          // Nothing to restore - the overlay does not come back.
         },
       },
-    )
-      .then((outcome) => {
-        if (this.destroyed) return;
-        this.state = 'captured';
-        this.statusEl.textContent = outcome.statusLine;
-      })
-      .catch(() => {
-        if (this.destroyed) return;
-        this.state = 'captured';
-        this.statusEl.textContent =
-          'Capture failed - nothing was saved. Esc to close.';
-      });
+    ).catch(() => {
+      // runCapture records its own failures in the job record (the
+      // stub is marked failed, or goes Interrupted if the capture
+      // never finished). There is no card left to report on, and
+      // that is the point: the panel is the only surface.
+    });
   };
 
   // -- rendering --------------------------------------------------------

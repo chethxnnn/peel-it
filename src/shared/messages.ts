@@ -2,11 +2,13 @@ import type { CaptureJob, RecipeReport } from './evidence';
 
 /**
  * Message contract between content scripts, the background service
- * worker and (from Step 4) the side panel.
+ * worker and the side panel.
  *
  *   peel:toggle            worker -> content   show/hide the overlay
  *   peel:capture-screenshot content -> worker  visible-tab PNG data URL
  *   peel:run-recipes       content -> worker   fetch bundles, run REA-5
+ *   peel:job-started       content -> worker   write the capturing stub
+ *   peel:job-failed        content -> worker   mark the stub failed
  *   peel:save-capture      content -> worker   persist job + downloads
  */
 
@@ -36,6 +38,28 @@ export type RunRecipesResponse =
   | { ok: true; report: RecipeReport }
   | { ok: false; error: string };
 
+export interface JobStartedMessage {
+  type: 'peel:job-started';
+  jobId: string;
+  url: string;
+  title: string;
+  note: string;
+  /** ISO 8601 timestamp of the Go click. */
+  startedAt: string;
+}
+
+export interface JobFailedMessage {
+  type: 'peel:job-failed';
+  jobId: string;
+  /** What went wrong, in plain words. */
+  error: string;
+}
+
+/** Shared acknowledgement for the two job-lifecycle messages. */
+export interface JobAckResponse {
+  ok: boolean;
+}
+
 export interface SaveCaptureMessage {
   type: 'peel:save-capture';
   job: CaptureJob;
@@ -52,6 +76,8 @@ export type PeelMessage =
   | ToggleOverlayMessage
   | CaptureScreenshotMessage
   | RunRecipesMessage
+  | JobStartedMessage
+  | JobFailedMessage
   | SaveCaptureMessage;
 
 function hasType(value: unknown, type: string): boolean {
@@ -86,6 +112,28 @@ export function isRunRecipesMessage(
   );
 }
 
+export function isJobStartedMessage(
+  value: unknown,
+): value is JobStartedMessage {
+  if (!hasType(value, 'peel:job-started')) return false;
+  const msg = value as JobStartedMessage;
+  return (
+    typeof msg.jobId === 'string' &&
+    typeof msg.url === 'string' &&
+    typeof msg.title === 'string' &&
+    typeof msg.note === 'string' &&
+    typeof msg.startedAt === 'string'
+  );
+}
+
+export function isJobFailedMessage(
+  value: unknown,
+): value is JobFailedMessage {
+  if (!hasType(value, 'peel:job-failed')) return false;
+  const msg = value as JobFailedMessage;
+  return typeof msg.jobId === 'string' && typeof msg.error === 'string';
+}
+
 export function isSaveCaptureMessage(
   value: unknown,
 ): value is SaveCaptureMessage {
@@ -101,6 +149,13 @@ export function isSaveCaptureMessage(
 }
 
 // -- Response shape guards (used by the content script) ---------------
+
+export function isJobAckResponseShape(
+  value: unknown,
+): value is JobAckResponse {
+  if (typeof value !== 'object' || value === null) return false;
+  return typeof (value as JobAckResponse).ok === 'boolean';
+}
 
 export function isCaptureScreenshotResponseShape(
   value: unknown,

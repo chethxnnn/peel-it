@@ -33,16 +33,29 @@ body {
 
 .panel-mark {
   display: block;
+  flex: none;
+}
+
+.panel-heading {
+  min-width: 0;
 }
 
 .panel-wordmark {
   font-size: var(--peel-text-title);
   font-weight: var(--peel-weight-semibold);
   letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+.panel-subline {
+  color: var(--peel-label-secondary);
+  font-size: var(--peel-text-caption);
+  margin-top: 1px;
 }
 
 /* The single status line. It stays one line - the phases live inside
-   it (expandable after completion) and are never shown as rows. */
+   the finished entries (expandable after completion) and are never
+   shown as rows here. */
 .panel-status {
   display: flex;
   align-items: center;
@@ -56,6 +69,10 @@ body {
   border: 1px solid var(--peel-hairline);
   font-size: var(--peel-text-footnote);
   font-weight: var(--peel-weight-medium);
+}
+
+.panel-status[hidden] {
+  display: none;
 }
 
 .panel-status-dot {
@@ -83,9 +100,284 @@ body {
   }
 }
 
+/* -- History -------------------------------------------------------- */
+
+.panel-history {
+  margin-top: 16px;
+}
+
+.history-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.entry {
+  border: 1px solid var(--peel-hairline);
+  border-radius: var(--peel-radius-card);
+  background: var(--peel-material);
+  -webkit-backdrop-filter: var(--peel-material-blur);
+  backdrop-filter: var(--peel-material-blur);
+  overflow: hidden;
+}
+
+.entry-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 12px;
+  background: none;
+  border: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.entry-head:focus-visible {
+  outline: 2px solid var(--peel-accent);
+  outline-offset: -2px;
+  border-radius: var(--peel-radius-card);
+}
+
+.entry-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.entry-label {
+  font-size: var(--peel-text-footnote);
+  font-weight: var(--peel-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.entry-note {
+  color: var(--peel-label-secondary);
+  font-size: var(--peel-text-caption);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.entry-side {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding-top: 1px;
+}
+
+.entry-time {
+  color: var(--peel-label-tertiary);
+  font-size: var(--peel-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.chip {
+  font-size: var(--peel-text-caption);
+  font-weight: var(--peel-weight-semibold);
+  padding: 2px 8px;
+  border-radius: 999px;
+  line-height: 1.5;
+}
+
+.chip-ready {
+  color: #1d7a38;
+  background: rgba(36, 138, 61, 0.13);
+}
+
+.chip-partial {
+  color: #a85a06;
+  background: rgba(255, 159, 10, 0.18);
+}
+
+.chip-failed {
+  color: #c2101c;
+  background: rgba(215, 0, 21, 0.1);
+}
+
+.chip-working,
+.chip-muted {
+  color: var(--peel-label-secondary);
+  background: rgba(120, 120, 128, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  .chip-ready {
+    color: #4ed07a;
+    background: rgba(48, 209, 88, 0.16);
+  }
+
+  .chip-partial {
+    color: #ffb340;
+    background: rgba(255, 159, 10, 0.18);
+  }
+
+  .chip-failed {
+    color: #ff6b74;
+    background: rgba(255, 69, 58, 0.16);
+  }
+}
+
+.entry-chevron {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-right: 1.8px solid var(--peel-label-tertiary);
+  border-bottom: 1.8px solid var(--peel-label-tertiary);
+  transform: rotate(-45deg);
+  transition: transform var(--peel-duration-enter) var(--peel-spring);
+}
+
+.entry-head[aria-expanded='true'] .entry-chevron {
+  transform: rotate(45deg);
+}
+
+.entry-error {
+  padding: 0 12px 12px;
+  color: #c2101c;
+  font-size: var(--peel-text-caption);
+  line-height: 1.45;
+}
+
+@media (prefers-color-scheme: dark) {
+  .entry-error {
+    color: #ff6b74;
+  }
+}
+
+/* The expandable inside: the phases that actually ran, with their
+   real outcomes, derived from the stored evidence. */
+.entry-body {
+  border-top: 1px solid var(--peel-hairline);
+  padding: 12px;
+  animation: peel-entry-in var(--peel-duration-enter) var(--peel-spring);
+}
+
+@keyframes peel-entry-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.phase-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.phase {
+  display: flex;
+  gap: 8px;
+  font-size: var(--peel-text-caption);
+  line-height: 1.45;
+}
+
+.phase-label {
+  flex: none;
+  width: 118px;
+  font-weight: var(--peel-weight-semibold);
+  color: var(--peel-label-secondary);
+}
+
+.phase-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.phase-warn .phase-detail {
+  color: #a85a06;
+}
+
+@media (prefers-color-scheme: dark) {
+  .phase-warn .phase-detail {
+    color: #ffb340;
+  }
+}
+
+.entry-warnings {
+  margin-top: 12px;
+}
+
+.warnings-title {
+  font-size: var(--peel-text-caption);
+  font-weight: var(--peel-weight-semibold);
+  color: var(--peel-label-secondary);
+  margin-bottom: 4px;
+}
+
+.warnings-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.warning-item {
+  font-size: var(--peel-text-caption);
+  line-height: 1.45;
+  color: #a85a06;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-color-scheme: dark) {
+  .warning-item {
+    color: #ffb340;
+  }
+}
+
+.entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.action-button {
+  font: inherit;
+  font-size: var(--peel-text-caption);
+  font-weight: var(--peel-weight-medium);
+  color: var(--peel-accent);
+  background: none;
+  border: 1px solid var(--peel-hairline);
+  border-radius: 999px;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: background var(--peel-duration-exit) var(--peel-ease-out);
+}
+
+.action-button:hover {
+  background: rgba(0, 113, 227, 0.08);
+}
+
+.action-button:focus-visible {
+  outline: 2px solid var(--peel-accent);
+  outline-offset: 1px;
+}
+
+.action-button:disabled {
+  color: var(--peel-label-secondary);
+  cursor: default;
+}
+
 .panel-caption {
   margin-top: 12px;
   color: var(--peel-label-secondary);
   font-size: var(--peel-text-caption);
   line-height: 1.5;
+}
+
+.panel-caption[hidden] {
+  display: none;
 }

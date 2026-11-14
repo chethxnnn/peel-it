@@ -1,16 +1,24 @@
 import { extractApiOrigins, runRecipes, type CorpusFile } from '../capture/recipes';
 import { generateMagicMd } from '../generate/generate';
-import type {
-  CaptureJob,
-  FailedFile,
-  FetchedFile,
-  RecipeReport,
+import {
+  JOBS_INDEX_KEY,
+  isCaptureStub,
+  jobStorageKey,
+  type CaptureJob,
+  type CaptureStub,
+  type FailedFile,
+  type FetchedFile,
+  type RecipeReport,
+  type StoredJobRecord,
 } from '../shared/evidence';
 import {
   isCaptureScreenshotMessage,
+  isJobFailedMessage,
+  isJobStartedMessage,
   isRunRecipesMessage,
   isSaveCaptureMessage,
   type CaptureScreenshotResponse,
+  type JobAckResponse,
   type RunRecipesResponse,
   type SaveCaptureResponse,
   type ToggleOverlayMessage,
@@ -31,7 +39,13 @@ import {
  * engine over the evidence and downloads the Magic MD as the primary
  * artifact, with the evidence JSON and the screenshot crop beside it
  * (together they are the Evidence Pack the MD refers to). The
- * generated markdown is stored inside the job record for Step 4.
+ * generated markdown is stored inside the job record.
+ *
+ * Panel feed (Step 4): a capture writes a small stub record the
+ * moment Go is pressed (peel:job-started), so the side panel can
+ * show its single writing line immediately; saving replaces the stub
+ * with the full job, and a failed save rewrites it as failed
+ * (peel:job-failed). Everything lives in chrome.storage.session.
  */
 
 const MENU_ID = 'peel-it-capture';
@@ -200,36 +214,102 @@ async function handleRunRecipes(
   }
 }
 
-// -- C9: persistence (session only) and harness downloads --------------
+// -- Job records: stubs at Go time, full jobs at save time -----------
 
-const JOBS_INDEX_KEY = 'peel:jobs';
-
-function jobKey(id: string): string {
-  return `peel:job:${id}`;
-}
-
-async function persistJob(job: CaptureJob): Promise<void> {
-  try {
-    await chrome.storage.session.set({ [jobKey(job.id)]: job });
-  } catch {
-    // Session storage quota is finite and a large screenshot crop can
-    // exceed it. Retry with the evidence alone: the evidence is the
-    // product, the screenshot is an attachment.
-    await chrome.storage.session.set({
-      [jobKey(job.id)]: { ...job, screenshotDataUrl: null },
-    });
-  }
+async function addToJobsIndex(id: string): Promise<void> {
   const stored = await chrome.storage.session.get(JOBS_INDEX_KEY);
   const existing: unknown = stored[JOBS_INDEX_KEY];
   const ids = Array.isArray(existing)
     ? existing.filter((v): v is string => typeof v === 'string')
     : [];
-  if (!ids.includes(job.id)) ids.push(job.id);
+  if (!ids.includes(id)) ids.push(id);
   await chrome.storage.session.set({ [JOBS_INDEX_KEY]: ids });
 }
 
-function stampOf(iso: string): string {
-  return iso.replace(/[:.]/g, '-');
+/**
+ * The stub is what lets the side panel show "Writing your MD file..."
+ * from the moment Go is pressed: the full job does not exist yet, so
+ * the panel gets this tiny record under the same key instead.
+ */
+async function handleJobStarted(message: {
+  jobId: string;
+  url: string;
+  title: string;
+  note: string;
+  startedAt: string;
+}): Promise<JobAckResponse> {
+  const stub: CaptureStub = {
+    kind: 'stub',
+    id: message.jobId,
+    status: 'capturing',
+    startedAt: message.startedAt,
+    url: message.url,
+    title: message.title,
+    note: message.note,
+    error: null,
+  };
+  try {
+    await chrome.storage.session.set({ [jobStorageKey(stub.id)]: stub });
+    await addToJobsIndex(stub.id);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * A save that failed must still surface in the panel. The stub keeps
+ * its capture facts and gains the error; it is a tiny record, so the
+ * write routinely succeeds even when the full job did not fit.
+ */
+async function handleJobFailed(message: {
+  jobId: string;
+  error: string;
+}): Promise<JobAckResponse> {
+  try {
+    const key = jobStorageKey(message.jobId);
+    const stored = await chrome.storage.session.get(key);
+    const existing = stored[key] as StoredJobRecord | undefined;
+    const base: CaptureStub =
+      existing !== undefined && isCaptureStub(existing)
+        ? existing
+        : {
+            kind: 'stub',
+            id: message.jobId,
+            status: 'capturing',
+            startedAt: new Date().toISOString(),
+            url: '',
+            title: '',
+            note: '',
+            error: null,
+          };
+    const failed: CaptureStub = {
+      ...base,
+      status: 'failed',
+      error: message.error,
+    };
+    await chrome.storage.session.set({ [key]: failed });
+    await addToJobsIndex(failed.id);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+// -- C9: persistence (session only) and harness downloads --------------
+
+async function persistJob(job: CaptureJob): Promise<void> {
+  try {
+    await chrome.storage.session.set({ [jobStorageKey(job.id)]: job });
+  } catch {
+    // Session storage quota is finite and a large screenshot crop can
+    // exceed it. Retry with the evidence alone: the evidence is the
+    // product, the screenshot is an attachment.
+    await chrome.storage.session.set({
+      [jobStorageKey(job.id)]: { ...job, screenshotDataUrl: null },
+    });
+  }
+  await addToJobsIndex(job.id);
 }
 
 async function downloadTextFile(
@@ -270,25 +350,15 @@ async function handleSaveCapture(
       mdFileName: null,
     };
   }
-  // Downloads: the Magic MD is the primary artifact; the evidence
-  // JSON and the screenshot crop travel beside it as the Evidence
-  // Pack the MD refers to.
-  const stamp = stampOf(job.evidence.captureFacts.capturedAt);
+  // Downloads: ONLY the Magic MD lands in the user's Downloads folder
+  // automatically - one peel, one file (product rule, set by the user
+  // 14 Nov 2026 after three files per capture proved noisy). The
+  // evidence JSON and screenshot crop stay in the session job record;
+  // the side panel's "Download evidence pack" button delivers them on
+  // demand, which is exactly when Lane B+ needs them.
   try {
     if (markdown !== null && mdFileName !== null) {
       await downloadTextFile(mdFileName, markdown, 'text/markdown');
-    }
-    await downloadTextFile(
-      `peel-evidence-${stamp}.json`,
-      JSON.stringify(job.evidence, null, 2),
-      'application/json',
-    );
-    if (job.screenshotDataUrl !== null) {
-      await chrome.downloads.download({
-        url: job.screenshotDataUrl,
-        filename: `peel-screenshot-${stamp}.png`,
-        saveAs: false,
-      });
     }
   } catch {
     // Downloads are delivery, not the record: the job is already in
@@ -308,6 +378,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void handleRunRecipes(message.scriptUrls, message.pageOrigin).then(
       sendResponse,
     );
+    return true;
+  }
+  if (isJobStartedMessage(message)) {
+    void handleJobStarted(message).then(sendResponse);
+    return true;
+  }
+  if (isJobFailedMessage(message)) {
+    void handleJobFailed(message).then(sendResponse);
     return true;
   }
   if (isSaveCaptureMessage(message)) {
