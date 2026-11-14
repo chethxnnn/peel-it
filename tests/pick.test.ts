@@ -109,6 +109,11 @@ describe('relatedMatch', () => {
       relatedMatch({ ...base, id: 'unrelated', hidden: true }, ['glow']),
     ).toBe(false);
   });
+  it('named + merely empty does NOT count (v0.6.2: service singletons are not relatives)', () => {
+    expect(
+      relatedMatch({ ...base, id: 'yt-guide-manager', empty: true }, ['guide']),
+    ).toBe(false);
+  });
   it('templates count when named', () => {
     expect(
       relatedMatch({ ...base, id: 'search-results-template', isTemplate: true }, ['search']),

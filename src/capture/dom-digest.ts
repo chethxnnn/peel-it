@@ -250,17 +250,20 @@ export interface RelatedFacts {
 /**
  * Precision-first, like every matcher in this codebase: a node counts
  * as related when the component references its id directly, or when
- * its id/classes carry a distinctive component token AND it is the
- * kind of node pages park outside components (hidden, a template, or
- * an empty mount). A visible, populated node that merely shares a
- * name fragment is page content, not a relative.
+ * its id/classes carry a distinctive component token AND the page
+ * conceals it (hidden, or a template). Emptiness alone does NOT
+ * qualify: modern pages are full of empty JS service elements
+ * (YouTube's manager singletons), and v0.6.1's live re-peel showed
+ * them flooding this section on name fragments alone. A visible,
+ * populated node that merely shares a name fragment is page
+ * content, not a relative.
  */
 export function relatedMatch(facts: RelatedFacts, tokens: string[]): boolean {
   if (facts.referenced) return true;
   const marker = `${facts.id} ${facts.classes.join(' ')}`.toLowerCase();
   const named = tokens.some((token) => token !== '' && marker.includes(token));
   if (!named) return false;
-  return facts.hidden || facts.isTemplate || facts.empty;
+  return facts.hidden || facts.isTemplate;
 }
 
 /**
