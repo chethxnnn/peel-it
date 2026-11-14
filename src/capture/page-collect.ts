@@ -1,0 +1,159 @@
+import type {
+  NetworkSummary,
+  ScriptInventory,
+  StorageHints,
+} from '../shared/evidence';
+
+/**
+ * Pipeline steps C5, C6 and C7: the page-level collectors. Everything
+ * here reads only what the browser exposes to the page itself, at Go
+ * time, and degrades honestly: blocked storage yields an empty key
+ * list, missing resource timing yields an empty inventory, and the
+ * network section carries its own scope note so nobody mistakes it
+ * for a HAR.
+ */
+
+const MAX_NETWORK_ENTRIES = 150;
+const MAX_STORAGE_KEYS = 100;
+const MAX_INLINE_FINGERPRINTS = 5;
+
+// -- C5: script and stylesheet inventory ------------------------------
+
+function resourceSizes(): Map<string, number> {
+  const sizes = new Map<string, number>();
+  for (const entry of performance.getEntriesByType('resource')) {
+    const timing = entry as PerformanceResourceTiming;
+    if (timing.transferSize > 0 && !sizes.has(timing.name)) {
+      sizes.set(timing.name, timing.transferSize);
+    }
+  }
+  return sizes;
+}
+
+/** FNV-1a 32-bit hash, hex. A fingerprint, never the content. */
+export function fingerprintText(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function collectScriptInventory(): ScriptInventory {
+  const sizes = resourceSizes();
+  const resources: ScriptInventory['resources'] = [];
+  const inlineTexts: string[] = [];
+
+  for (const script of document.scripts) {
+    if (script.src !== '') {
+      resources.push({
+        url: script.src,
+        kind: 'script',
+        transferSizeBytes: sizes.get(script.src) ?? null,
+      });
+    } else {
+      inlineTexts.push(script.textContent ?? '');
+    }
+  }
+  for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
+    const href = (link as HTMLLinkElement).href;
+    if (href !== '') {
+      resources.push({
+        url: href,
+        kind: 'stylesheet',
+        transferSizeBytes: sizes.get(href) ?? null,
+      });
+    }
+  }
+
+  return {
+    resources,
+    inlineScriptCount: inlineTexts.length,
+    inlineFingerprints: inlineTexts
+      .slice(0, MAX_INLINE_FINGERPRINTS)
+      .map((text) => `${fingerprintText(text)} (${text.length} chars)`),
+  };
+}
+
+// -- C6: network summary from resource timing -------------------------
+
+export function collectNetworkSummary(): NetworkSummary {
+  const all = performance.getEntriesByType(
+    'resource',
+  ) as PerformanceResourceTiming[];
+  const entries: NetworkSummary['entries'] = [];
+  const apiOrigins = new Set<string>();
+
+  for (const timing of all.slice(-MAX_NETWORK_ENTRIES)) {
+    let url: URL;
+    try {
+      url = new URL(timing.name);
+    } catch {
+      continue;
+    }
+    // Path only: the query string never leaves this function, so
+    // tokens and ids riding in URLs cannot leak into the evidence.
+    entries.push({
+      origin: url.origin,
+      path: url.pathname,
+      initiatorType: timing.initiatorType,
+      durationMs: Math.round(timing.duration),
+      transferSizeBytes: timing.transferSize > 0 ? timing.transferSize : null,
+    });
+    if (url.origin !== window.location.origin || url.pathname.startsWith('/api/')) {
+      apiOrigins.add(url.origin);
+    }
+  }
+
+  return {
+    entries,
+    totalRequestsSeen: all.length,
+    apiOrigins: [...apiOrigins].sort(),
+    note: 'Approximation from Performance resource timing (page lifetime, latest 150 entries): request methods, status codes, headers and WebSocket handshakes are not visible here. This is not a HAR.',
+  };
+}
+
+// -- C7: storage key names and framework markers ----------------------
+
+function storageKeys(storage: Storage): string[] {
+  try {
+    return Object.keys(storage).slice(0, MAX_STORAGE_KEYS);
+  } catch {
+    // Sandboxed frames and strict cookie settings can block storage
+    // outright. An empty list plus the caller's warning is the honest
+    // result.
+    return [];
+  }
+}
+
+export function collectStorageHints(): StorageHints {
+  const markers: string[] = [];
+  if (document.getElementById('__NEXT_DATA__') !== null) {
+    markers.push('script#__NEXT_DATA__ present (Next.js data island)');
+  }
+  if (document.getElementById('__next') !== null) {
+    markers.push('#__next root element (Next.js / React mount)');
+  }
+  if (document.getElementById('__NUXT__') !== null) {
+    markers.push('#__NUXT__ present (Nuxt data island)');
+  }
+  if (document.querySelector('[data-reactroot]') !== null) {
+    markers.push('[data-reactroot] attribute (React root)');
+  }
+  if (document.querySelector('[ng-version]') !== null) {
+    markers.push('[ng-version] attribute (Angular)');
+  }
+  if (document.querySelector('[data-server-rendered]') !== null) {
+    markers.push('[data-server-rendered] attribute (Vue SSR)');
+  }
+  if (document.querySelector('[class*="svelte-"]') !== null) {
+    markers.push('svelte- scoped classes in DOM (Svelte)');
+  }
+
+  return {
+    localStorageKeys: storageKeys(window.localStorage),
+    sessionStorageKeys: storageKeys(window.sessionStorage),
+    detectedMarkers: markers,
+  };
+}

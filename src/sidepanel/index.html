@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Peel It</title>
+  </head>
+  <body>
+    <main class="panel">
+      <header class="panel-header">
+        <svg
+          class="panel-mark"
+          viewBox="0 0 32 32"
+          width="22"
+          height="22"
+          aria-hidden="true"
+        >
+          <rect
+            x="5"
+            y="5"
+            width="22"
+            height="22"
+            rx="3"
+            fill="none"
+            stroke="#ffcd50"
+            stroke-width="2.4"
+          />
+          <path d="M27 5 L27 13 L19 5 Z" fill="#ffcd50" />
+        </svg>
+        <h1 class="panel-wordmark">Peel It</h1>
+      </header>
+
+      <!-- Approved UI shape: ONE single line while a file is being
+           written; it becomes expandable only after completion.
+           Step 1: static placeholder of that line. -->
+      <div class="panel-status" role="status">
+        <span class="panel-status-dot" aria-hidden="true"></span>
+        <span class="panel-status-text">Writing your MD file…</span>
+      </div>
+
+      <p class="panel-caption">
+        Captures from this browser session will appear here. History is
+        session-only - it clears when the browser closes.
+      </p>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

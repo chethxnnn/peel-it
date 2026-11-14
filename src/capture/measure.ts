@@ -1,0 +1,228 @@
+import type { Rect } from '../content/geometry';
+import type { MeasuredElement, SurroundingContext } from './visual-spec';
+
+/**
+ * Pipeline step C2 (measurement half): walk every element that
+ * intersects the selection and record plain measured data - geometry,
+ * computed typography and colour, text - for the Visual Spec builder
+ * and the style summary. Runs synchronously at Go time, so everything
+ * the pipeline needs from the page is extracted before the user can
+ * close the tab.
+ *
+ * DOM references never leave this module: the output is plain data.
+ */
+
+const MAX_MEASURED_ELEMENTS = 300;
+const MAX_TEXT_CHARS = 120;
+const MAX_CLASSES = 6;
+const SKIP_TAGS = new Set([
+  'SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'HEAD', 'BR', 'HR',
+  'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH',
+]);
+const INTERACTIVE_TAGS = new Set([
+  'A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'VIDEO', 'AUDIO',
+]);
+const LANDMARK_TAGS = new Set([
+  'HEADER', 'NAV', 'MAIN', 'SECTION', 'ARTICLE', 'ASIDE', 'FOOTER', 'FORM',
+]);
+const LANDMARK_ROLES = new Set([
+  'banner', 'navigation', 'main', 'complementary', 'contentinfo', 'search',
+  'form',
+]);
+
+export interface MeasureResult {
+  elements: MeasuredElement[];
+  totalIntersecting: number;
+  context: SurroundingContext;
+}
+
+interface RefEntry {
+  el: HTMLElement;
+  rect: DOMRect;
+}
+
+function collapseText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function ownText(el: HTMLElement): string {
+  let text = '';
+  for (const node of el.childNodes) {
+    if (node.nodeType === 3) text += node.textContent ?? '';
+  }
+  return collapseText(text).slice(0, MAX_TEXT_CHARS);
+}
+
+function depthOf(el: HTMLElement): number {
+  let depth = 0;
+  let node: HTMLElement | null = el;
+  while (node !== null && node !== document.body && depth < 64) {
+    depth += 1;
+    node = node.parentElement;
+  }
+  return depth;
+}
+
+function parsePx(value: string): number {
+  const n = Number.parseFloat(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function parseWeight(value: string): number {
+  const n = Number.parseInt(value, 10);
+  if (Number.isFinite(n)) return n;
+  if (value === 'bold') return 700;
+  return 400;
+}
+
+function firstFontFamily(value: string): string {
+  const first = value.split(',')[0] ?? value;
+  return first.trim().replace(/^["']|["']$/g, '');
+}
+
+function intersects(a: DOMRect, s: Rect): boolean {
+  return (
+    a.right > s.x &&
+    a.left < s.x + s.width &&
+    a.bottom > s.y &&
+    a.top < s.y + s.height
+  );
+}
+
+function toMeasured(el: HTMLElement, rect: DOMRect): MeasuredElement {
+  const style = window.getComputedStyle(el);
+  const tag = el.tagName.toLowerCase();
+  const role = el.getAttribute('role');
+  const anchor = el.closest('a');
+  return {
+    tag,
+    id: el.id !== '' ? el.id : null,
+    classes: [...el.classList].slice(0, MAX_CLASSES),
+    text: ownText(el),
+    rect: {
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    },
+    depth: depthOf(el),
+    fontFamily: firstFontFamily(style.fontFamily),
+    fontSizePx: parsePx(style.fontSize),
+    fontWeight: parseWeight(style.fontWeight),
+    color: style.color,
+    backgroundColor: style.backgroundColor,
+    display: style.display,
+    borderRadius: style.borderRadius,
+    boxShadow: style.boxShadow,
+    paddingPx: [
+      parsePx(style.paddingTop),
+      parsePx(style.paddingRight),
+      parsePx(style.paddingBottom),
+      parsePx(style.paddingLeft),
+    ],
+    interactive:
+      INTERACTIVE_TAGS.has(el.tagName) ||
+      role === 'button' ||
+      role === 'link' ||
+      el.isContentEditable,
+    cursor: style.cursor,
+    href:
+      el instanceof HTMLAnchorElement
+        ? el.href
+        : anchor !== null
+          ? anchor.href
+          : null,
+    inputType:
+      el instanceof HTMLInputElement
+        ? el.type
+        : el instanceof HTMLTextAreaElement
+          ? 'textarea'
+          : null,
+    placeholder:
+      el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+        ? el.placeholder !== ''
+          ? el.placeholder
+          : null
+        : null,
+    disabled:
+      (el instanceof HTMLButtonElement ||
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLSelectElement ||
+        el instanceof HTMLTextAreaElement) &&
+      el.disabled,
+  };
+}
+
+function describeLandmark(el: HTMLElement): string | null {
+  const role = el.getAttribute('role');
+  if (LANDMARK_TAGS.has(el.tagName) || (role !== null && LANDMARK_ROLES.has(role))) {
+    const tag = el.tagName.toLowerCase();
+    return el.id !== '' ? `${tag}#${el.id}` : tag;
+  }
+  return null;
+}
+
+function buildContext(refs: RefEntry[], selection: Rect): SurroundingContext {
+  const centerX = selection.x + selection.width / 2;
+  const centerY = selection.y + selection.height / 2;
+  const containing = refs
+    .filter(
+      (r) =>
+        centerX >= r.rect.left &&
+        centerX <= r.rect.right &&
+        centerY >= r.rect.top &&
+        centerY <= r.rect.bottom,
+    )
+    .sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height);
+  const landmarks: string[] = [];
+  let node: HTMLElement | null = containing[0]?.el ?? null;
+  while (node !== null && node !== document.body && landmarks.length < 4) {
+    const descriptor = describeLandmark(node);
+    if (descriptor !== null) landmarks.unshift(descriptor);
+    node = node.parentElement;
+  }
+
+  let headingAbove: string | null = null;
+  let bestBottom = Number.NEGATIVE_INFINITY;
+  for (const heading of document.querySelectorAll('h1, h2, h3')) {
+    const rect = heading.getBoundingClientRect();
+    if (rect.height === 0) continue;
+    if (rect.bottom <= selection.y + 4 && rect.bottom > bestBottom) {
+      bestBottom = rect.bottom;
+      headingAbove = collapseText(heading.textContent ?? '').slice(0, 100);
+    }
+  }
+
+  return { landmarks, headingAbove, pageTitle: document.title };
+}
+
+export function measureSelection(selection: Rect): MeasureResult {
+  const refs: RefEntry[] = [];
+  let totalIntersecting = 0;
+  for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+    if (el.id === 'peel-it-overlay-host') continue;
+    if (SKIP_TAGS.has(el.tagName)) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    if (!intersects(rect, selection)) continue;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') continue;
+    totalIntersecting += 1;
+    if (refs.length < MAX_MEASURED_ELEMENTS) refs.push({ el, rect });
+  }
+
+  // Reading order: row by row (16 px bands), left to right inside a row.
+  refs.sort((a, b) => {
+    const rowA = Math.floor(a.rect.y / 16);
+    const rowB = Math.floor(b.rect.y / 16);
+    if (rowA !== rowB) return rowA - rowB;
+    if (a.rect.x !== b.rect.x) return a.rect.x - b.rect.x;
+    return a.rect.y - b.rect.y;
+  });
+
+  return {
+    elements: refs.map((r) => toMeasured(r.el, r.rect)),
+    totalIntersecting,
+    context: buildContext(refs, selection),
+  };
+}

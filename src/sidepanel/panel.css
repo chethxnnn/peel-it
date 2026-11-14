@@ -1,0 +1,91 @@
+/* Side-panel styles. Tokens come from src/design/tokens.css (imported
+   by main.ts); this file owns only the panel's own layout. */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--peel-font-sans);
+  color: var(--peel-label);
+  background: #fff;
+}
+
+@media (prefers-color-scheme: dark) {
+  body {
+    background: #1e1e22;
+  }
+}
+
+.panel {
+  padding: 16px;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--peel-hairline);
+}
+
+.panel-mark {
+  display: block;
+}
+
+.panel-wordmark {
+  font-size: var(--peel-text-title);
+  font-weight: var(--peel-weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+/* The single status line. It stays one line - the phases live inside
+   it (expandable after completion) and are never shown as rows. */
+.panel-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: var(--peel-radius-card);
+  background: var(--peel-material);
+  -webkit-backdrop-filter: var(--peel-material-blur);
+  backdrop-filter: var(--peel-material-blur);
+  border: 1px solid var(--peel-hairline);
+  font-size: var(--peel-text-footnote);
+  font-weight: var(--peel-weight-medium);
+}
+
+.panel-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--peel-peel);
+  animation: peel-pulse 1.6s var(--peel-ease-out) infinite;
+}
+
+@keyframes peel-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-status-dot {
+    animation: none;
+  }
+}
+
+.panel-caption {
+  margin-top: 12px;
+  color: var(--peel-label-secondary);
+  font-size: var(--peel-text-caption);
+  line-height: 1.5;
+}

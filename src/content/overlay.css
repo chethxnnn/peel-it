@@ -1,0 +1,227 @@
+/*
+ * Overlay styles - injected into the overlay's Shadow DOM together with
+ * tokens.css (see overlay.ts). Everything is namespaced under .peel-*
+ * and lives in the shadow tree, so host-page CSS can neither leak in
+ * nor be affected by these rules.
+ */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* Belt and braces alongside the host's inline styles (overlay.ts):
+   the overlay lives at the very top of the page's stacking order so
+   sticky headers/navigation can never paint above it or swallow the
+   drag. !important here outranks ordinary page rules targeting the
+   host element. */
+:host {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important;
+}
+
+.peel-stage {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+  font-family: var(--peel-font-sans);
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  animation: peel-fade-in var(--peel-duration-enter) var(--peel-spring);
+}
+
+@keyframes peel-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Full-page dim shown before the drag starts. Once dragging, the
+   selection rect itself carries the dim (box-shadow trick) so the
+   selected area stays perfectly clear. */
+.peel-dim {
+  position: absolute;
+  inset: 0;
+  background: var(--peel-dim);
+}
+
+.peel-dim[hidden] {
+  display: none;
+}
+
+/* The selection rectangle. The enormous box-shadow paints the dim
+   everywhere EXCEPT inside the rect - a spotlight with one element.
+   Positioned via transform (GPU-friendly); width/height set from the
+   drag geometry. */
+.peel-rect {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 1.5px solid var(--peel-peel);
+  background: rgba(255, 205, 80, 0.07);
+  box-shadow: 0 0 0 9999px var(--peel-dim);
+  pointer-events: none;
+  will-change: transform, width, height;
+}
+
+.peel-rect[hidden] {
+  display: none;
+}
+
+/* Live size chip that follows the rect. */
+.peel-chip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 3px 8px;
+  border-radius: var(--peel-radius-chip);
+  background: var(--peel-material);
+  -webkit-backdrop-filter: var(--peel-material-blur);
+  backdrop-filter: var(--peel-material-blur);
+  border: 1px solid var(--peel-hairline);
+  color: var(--peel-label);
+  font-size: var(--peel-text-caption);
+  font-weight: var(--peel-weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.peel-chip[hidden] {
+  display: none;
+}
+
+/* Instruction hint, shown until the first drag starts. */
+.peel-hint {
+  position: absolute;
+  left: 50%;
+  top: 20px;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--peel-material);
+  -webkit-backdrop-filter: var(--peel-material-blur);
+  backdrop-filter: var(--peel-material-blur);
+  border: 1px solid var(--peel-hairline);
+  box-shadow: var(--peel-shadow-card);
+  color: var(--peel-label);
+  font-size: var(--peel-text-footnote);
+  font-weight: var(--peel-weight-medium);
+  pointer-events: none;
+}
+
+.peel-hint[hidden] {
+  display: none;
+}
+
+.peel-hint kbd {
+  font-family: inherit;
+  font-size: var(--peel-text-caption);
+  color: var(--peel-label-secondary);
+}
+
+/* The note card that appears next to a finished selection. Step 1:
+   shape only - the input is live (so the feel is testable) but the Go
+   button is disabled until capture is wired in Step 2. */
+.peel-card {
+  position: absolute;
+  width: 280px;
+  padding: 12px;
+  border-radius: var(--peel-radius-card);
+  background: var(--peel-material);
+  -webkit-backdrop-filter: var(--peel-material-blur);
+  backdrop-filter: var(--peel-material-blur);
+  border: 1px solid var(--peel-hairline);
+  box-shadow: var(--peel-shadow-card);
+  cursor: default;
+  animation: peel-card-in var(--peel-duration-enter) var(--peel-spring);
+}
+
+.peel-card[hidden] {
+  display: none;
+}
+
+@keyframes peel-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.peel-card-label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--peel-label);
+  font-size: var(--peel-text-footnote);
+  font-weight: var(--peel-weight-semibold);
+}
+
+.peel-card-row {
+  display: flex;
+  gap: 8px;
+}
+
+.peel-card-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--peel-radius-input);
+  border: 1px solid var(--peel-hairline);
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--peel-label);
+  font: inherit;
+  font-size: var(--peel-text-footnote);
+  outline: none;
+}
+
+.peel-card-input:focus {
+  border-color: var(--peel-accent);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.25);
+}
+
+.peel-card-input:disabled {
+  opacity: 0.55;
+}
+
+@media (prefers-color-scheme: dark) {
+  .peel-card-input {
+    background: rgba(255, 255, 255, 0.08);
+  }
+}
+
+.peel-card-go {
+  padding: 7px 14px;
+  border: none;
+  border-radius: var(--peel-radius-input);
+  background: var(--peel-accent);
+  color: #fff;
+  font: inherit;
+  font-size: var(--peel-text-footnote);
+  font-weight: var(--peel-weight-semibold);
+  cursor: pointer;
+}
+
+.peel-card-go:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.peel-card-note {
+  margin-top: 8px;
+  color: var(--peel-label-secondary);
+  font-size: var(--peel-text-caption);
+  line-height: 1.45;
+}
