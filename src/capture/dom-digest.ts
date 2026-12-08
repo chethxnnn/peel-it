@@ -1,3 +1,4 @@
+import { scrubTokenLike } from './redact';
 import type { Rect } from '../content/geometry';
 import type { DomDigest, DomDigestNode } from '../shared/evidence';
 
@@ -28,6 +29,22 @@ function ownText(el: Element): string {
   return collapseText(text).slice(0, MAX_NODE_TEXT_CHARS);
 }
 
+/**
+ * v0.7.0 PRIVACY FIX: digest attributes were copied verbatim, so an
+ * href like "/cart?session=<token>" reached the MD with its query
+ * intact - the one URL path in the file that skipped the scrub every
+ * other section applies. URL-bearing attributes keep path only
+ * (query and hash withheld); every value is token-scrubbed.
+ */
+export function scrubAttr(name: string, value: string): string {
+  if (name === 'href' || name === 'action' || name === 'src') {
+    const cut = value.split(/[?#]/)[0] ?? value;
+    const withheld = cut.length < value.length ? '?[query withheld]' : '';
+    return `${scrubTokenLike(cut)}${withheld}`;
+  }
+  return scrubTokenLike(value);
+}
+
 const SEMANTIC_ATTRS = [
   'action', 'method', 'name', 'type', 'href', 'placeholder',
   'aria-label', 'role', 'for', 'alt', 'title',
@@ -47,7 +64,7 @@ function semanticAttrs(el: Element): Record<string, string> {
   for (const name of SEMANTIC_ATTRS) {
     const value = el.getAttribute(name);
     if (value !== null && value !== '') {
-      attrs[name] = value.slice(0, MAX_ATTR_CHARS);
+      attrs[name] = scrubAttr(name, value).slice(0, MAX_ATTR_CHARS);
       if (Object.keys(attrs).length >= MAX_ATTRS) return attrs;
     }
   }
@@ -56,7 +73,7 @@ function semanticAttrs(el: Element): Record<string, string> {
     if (!name.startsWith('data-') || dataCount >= 3) continue;
     const value = el.getAttribute(name);
     if (value !== null && value !== '') {
-      attrs[name] = value.slice(0, MAX_ATTR_CHARS);
+      attrs[name] = scrubAttr(name, value).slice(0, MAX_ATTR_CHARS);
       dataCount += 1;
       if (Object.keys(attrs).length >= MAX_ATTRS) break;
     }
@@ -156,7 +173,19 @@ function fullyInside(rect: DOMRect, s: Rect, tolerance = 1): boolean {
  * selection. Failing that, climb from the smallest element under the
  * selection's centre while the parent still belongs to the region.
  */
-function pickRoot(selection: Rect): Element | null {
+function lowestCommonAncestor(elements: Element[]): Element | null {
+  const first = elements[0];
+  if (first === undefined) return null;
+  let candidate: Element | null = first.parentElement;
+  while (candidate !== null) {
+    const c = candidate;
+    if (elements.every((el) => c.contains(el))) return c;
+    candidate = candidate.parentElement;
+  }
+  return null;
+}
+
+function pickRoot(selection: Rect): Element | Element[] | null {
   const contained: { el: Element; area: number }[] = [];
   for (const el of document.querySelectorAll('body *')) {
     if (el.id === 'peel-it-overlay-host' || SKIP_TAGS.has(el.tagName)) continue;
@@ -171,9 +200,23 @@ function pickRoot(selection: Rect): Element | null {
       c.el.parentElement === null ||
       !contained.some((other) => other.el === c.el.parentElement),
   );
-  if (topmost.length > 0) {
-    topmost.sort((a, b) => b.area - a.area);
-    return topmost[0]?.el ?? null;
+  if (topmost.length === 1) return topmost[0]?.el ?? null;
+  if (topmost.length > 1) {
+    // v0.7.0: a region usually holds SEVERAL sibling blocks (a header
+    // row plus cards). The old rule kept only the largest one, so the
+    // digest described one card out of five. Prefer the lowest common
+    // ancestor when it is still about the region's size; otherwise
+    // return every topmost block, in document order, as one region.
+    const lca = lowestCommonAncestor(topmost.map((c) => c.el));
+    if (lca !== null && lca !== document.body && lca !== document.documentElement) {
+      const r = lca.getBoundingClientRect();
+      if (r.width * r.height <= selection.width * selection.height * 1.5) return lca;
+    }
+    return topmost
+      .map((c) => c.el)
+      .sort((a, b) =>
+        a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+      );
   }
 
   const centerX = selection.x + selection.width / 2;
@@ -207,10 +250,33 @@ function pickRoot(selection: Rect): Element | null {
 }
 
 export function buildDomDigest(selection: Rect, rootOverride?: Element): DomDigest {
-  const rootEl = rootOverride ?? pickRoot(selection);
-  if (rootEl === null) {
+  const picked = rootOverride ?? pickRoot(selection);
+  if (picked === null) {
     return { root: null, rendered: renderDomDigest(null), elementCount: 0, relatedCount: 0 };
   }
+  if (Array.isArray(picked)) {
+    // Several sibling blocks: a synthetic region node holds them, so
+    // nothing the user dragged over is dropped from the digest.
+    const blocks = picked.slice(0, MAX_CHILDREN);
+    const root: DomDigestNode = {
+      tag: 'region',
+      id: null,
+      classes: [],
+      attrs: {},
+      dormant: false,
+      text: '',
+      children: blocks.map((el) => serialize(el, 1)),
+      truncatedChildren: Math.max(0, picked.length - MAX_CHILDREN),
+    };
+    const elementCount = blocks.reduce((n, el) => n + el.querySelectorAll('*').length + 1, 0);
+    return {
+      root,
+      rendered: `(region spanning ${picked.length} separate blocks)\n${renderDomDigest(root)}`,
+      elementCount,
+      relatedCount: 0,
+    };
+  }
+  const rootEl = picked;
   const elementCount = rootEl.querySelectorAll('*').length + 1;
   const root = serialize(rootEl, 0);
   const related = collectRelatedNodes(rootEl);

@@ -20,6 +20,8 @@ export interface RawInteractionLog {
   textChanges: string[];
   componentHtmlBefore: string | null;
   componentHtmlAfter: string | null;
+  /** performance.now() of each click/input INSIDE the component (v0.7.0). */
+  interactionTimesMs?: number[];
 }
 
 const TEXT_CHANGE_CAP = 12;

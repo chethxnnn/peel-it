@@ -1,3 +1,4 @@
+import '@fontsource-variable/inter/wght.css';
 import '../design/tokens.css';
 import './panel.css';
 import {
@@ -7,44 +8,108 @@ import {
   type CaptureJob,
   type StoredJobRecord,
 } from '../shared/evidence';
-import {
-  buildPanelView,
-  isStoredJobRecord,
-  type EntryView,
-} from './job-view';
+import { buildPanelView, isStoredJobRecord, type EntryView } from './job-view';
+import { approxTokens, buildInsights, type Insights } from './insights';
 
 /**
- * Side panel wiring (Step 4). All display decisions live in the pure
- * job-view module; this file only reads session storage, renders,
- * and handles clicks. Data flow is push, not poll: the panel renders
- * on load and again whenever chrome.storage.onChanged reports a job
- * key change in the session area (stub written at Go, job stored at
- * save, stub marked failed).
+ * Side panel wiring (v0.8 redesign). Display decisions stay in the pure
+ * job-view and insights modules; this file reads session storage,
+ * renders, and handles clicks. Data flow is push, not poll: render on
+ * load and whenever chrome.storage.onChanged reports a job or
+ * Deep Watch arm change in the session area.
  *
- * History is session-only by construction: this file reads and
- * listens to chrome.storage.session exclusively. Nothing here ever
- * touches storage.local or storage.sync, so closing Chrome clears
- * the history with no cleanup code anywhere.
+ * History is session-only by construction: this file reads and listens
+ * to chrome.storage.session exclusively.
+ *
+ * Motion: entrance animations run only for entries that are new to
+ * this view, and expand/collapse animations only on the user's own
+ * click, so a storage-driven re-render never makes the list twitch.
  */
 
-const statusElRaw = document.querySelector<HTMLElement>('.panel-status');
-const listElRaw = document.querySelector<HTMLUListElement>('.history-list');
-const emptyElRaw = document.querySelector<HTMLElement>('.panel-caption');
+const $ = <T extends Element>(selector: string): T => {
+  const node = document.querySelector<T>(selector);
+  if (node === null) throw new Error(`Peel It panel: missing ${selector}`);
+  return node;
+};
 
-if (statusElRaw === null || listElRaw === null || emptyElRaw === null) {
-  throw new Error('Peel It panel: expected elements are missing.');
+const statusEl = $<HTMLElement>('.status');
+const listEl = $<HTMLUListElement>('.list');
+const emptyEl = $<HTMLElement>('.empty');
+const sectionHead = $<HTMLElement>('.section-head');
+const countEl = $<HTMLElement>('.section-head .count');
+const startButton = $<HTMLButtonElement>('.start');
+const watchBanner = $<HTMLElement>('.watch-banner');
+const watchStop = $<HTMLButtonElement>('.watch-stop');
+
+type Tab = 'tokens' | 'md' | 'stages';
+
+let recordsById = new Map<string, StoredJobRecord>();
+let watchingJobId: string | null = null;
+const expandedIds = new Set<string>();
+const openSections = new Set<string>();
+const tabById = new Map<string, Tab>();
+const seenIds = new Set<string>();
+let firstRender = true;
+
+// -- icons (static, our own markup) ---------------------------------------
+
+const ICON = {
+  copy: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.5v-.2A1.3 1.3 0 0 0 9.2 2H3.8A1.3 1.3 0 0 0 2.5 3.3v5.4a1.3 1.3 0 0 0 1.3 1.3h.2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  check: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  download: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 2.5v8M4.8 7.6 8 10.8l3.2-3.2M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  pack: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2.5 5 8 2.5 13.5 5v6L8 13.5 2.5 11z M2.5 5 8 7.5 13.5 5 M8 7.5v6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+  json: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M5.5 2.5c-1.5 0-2 .7-2 2v1.3c0 .9-.5 1.5-1.3 1.7v1c.8.2 1.3.8 1.3 1.7v1.3c0 1.3.5 2 2 2M10.5 2.5c1.5 0 2 .7 2 2v1.3c0 .9.5 1.5 1.3 1.7v1c-.8.2-1.3.8-1.3 1.7v1.3c0 1.3-.5 2-2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+  eye: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M1.8 8S4.2 3.5 8 3.5 14.2 8 14.2 8 11.8 12.5 8 12.5 1.8 8 1.8 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>',
+  chevron: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  region: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+};
+
+// -- small DOM helpers ------------------------------------------------------
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className = '',
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className !== '') node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 
-const statusEl: HTMLElement = statusElRaw;
-const listEl: HTMLUListElement = listElRaw;
-const emptyEl: HTMLElement = emptyElRaw;
+function iconButton(icon: string, label: string, onClick: (b: HTMLButtonElement) => void): HTMLButtonElement {
+  const button = el('button', 'btn btn-icon');
+  button.type = 'button';
+  button.innerHTML = icon;
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.addEventListener('click', () => onClick(button));
+  return button;
+}
 
-/** Full records by id, for the copy/download actions. */
-let recordsById = new Map<string, StoredJobRecord>();
+/** Confirm an action in place: the icon or label morphs to a check, then back. */
+function confirm(button: HTMLButtonElement, ok: boolean, text?: string): void {
+  const before = button.innerHTML;
+  button.classList.add(ok ? 'is-done' : 'is-failed');
+  button.innerHTML = ok ? ICON.check + (text !== undefined ? `<span>${text}</span>` : '') : '<span>Failed</span>';
+  button.disabled = true;
+  window.setTimeout(() => {
+    button.classList.remove('is-done', 'is-failed');
+    button.innerHTML = before;
+    button.disabled = false;
+  }, 1300);
+}
 
-/** Job id of the currently running Deep Watch, if any (panel state
- * is derived from the arm records in session storage on each load). */
-let watchingJobId: string | null = null;
+async function copyText(button: HTMLButtonElement, text: string, doneText?: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    confirm(button, true, doneText);
+  } catch {
+    confirm(button, false);
+  }
+}
+
+// -- storage ------------------------------------------------------------------
 
 async function refreshWatchState(): Promise<void> {
   const all = await chrome.storage.session.get(null);
@@ -56,30 +121,13 @@ async function refreshWatchState(): Promise<void> {
   }
 }
 
-async function sendDeep(message: { type: string; jobId: string }): Promise<{ ok: boolean; error: string | null }> {
-  try {
-    const response: unknown = await chrome.runtime.sendMessage(message);
-    if (typeof response === 'object' && response !== null && typeof (response as { ok?: unknown }).ok === 'boolean') {
-      return response as { ok: boolean; error: string | null };
-    }
-    return { ok: false, error: 'The extension did not answer.' };
-  } catch {
-    return { ok: false, error: 'The extension did not answer.' };
-  }
-}
-/** Entry ids the user has expanded; expansion survives re-renders. */
-const expandedIds = new Set<string>();
-
 async function loadRecords(): Promise<StoredJobRecord[]> {
   const indexStored = await chrome.storage.session.get(JOBS_INDEX_KEY);
   const rawIndex: unknown = indexStored[JOBS_INDEX_KEY];
-  const ids = Array.isArray(rawIndex)
-    ? rawIndex.filter((v): v is string => typeof v === 'string')
-    : [];
-  if (ids.length === 0) return [];
-  const keys = ids.map(jobStorageKey);
-  const stored = await chrome.storage.session.get(keys);
+  const ids = Array.isArray(rawIndex) ? rawIndex.filter((v): v is string => typeof v === 'string') : [];
   await refreshWatchState();
+  if (ids.length === 0) return [];
+  const stored = await chrome.storage.session.get(ids.map(jobStorageKey));
   const records: StoredJobRecord[] = [];
   for (const id of ids) {
     const value: unknown = stored[jobStorageKey(id)];
@@ -88,232 +136,483 @@ async function loadRecords(): Promise<StoredJobRecord[]> {
   return records;
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function flashButton(button: HTMLButtonElement, text: string): void {
-  const original = button.textContent ?? '';
-  button.textContent = text;
-  button.disabled = true;
-  window.setTimeout(() => {
-    button.textContent = original;
-    button.disabled = false;
-  }, 1200);
-}
-
-async function copyText(button: HTMLButtonElement, text: string): Promise<void> {
+async function sendDeep(message: { type: string; jobId: string }): Promise<{ ok: boolean; error: string | null }> {
   try {
-    await navigator.clipboard.writeText(text);
-    flashButton(button, 'Copied');
+    const response: unknown = await chrome.runtime.sendMessage(message);
+    if (typeof response === 'object' && response !== null && typeof (response as { ok?: unknown }).ok === 'boolean') {
+      return response as { ok: boolean; error: string | null };
+    }
   } catch {
-    flashButton(button, 'Copy failed');
+    // fall through
+  }
+  return { ok: false, error: 'The extension did not answer.' };
+}
+
+// -- downloads ------------------------------------------------------------------
+
+async function downloadBlob(text: string, type: string, filename: string): Promise<void> {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  try {
+    await chrome.downloads.download({ url, filename, saveAs: false });
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 }
 
-/** The Evidence Pack, on demand: evidence JSON plus the screenshot
- * crop, named with the capture stamp, exactly as the worker used to
- * auto-download them before the one-file-per-peel rule. */
 async function downloadEvidencePack(job: CaptureJob): Promise<void> {
   const stamp = job.evidence.captureFacts.capturedAt.replace(/[:.]/g, '-');
-  const blob = new Blob([JSON.stringify(job.evidence, null, 2)], {
-    type: 'application/json',
-  });
-  const url = URL.createObjectURL(blob);
-  try {
-    await chrome.downloads.download({
-      url,
-      filename: `peel-evidence-${stamp}.json`,
-      saveAs: false,
-    });
-    if (job.screenshotDataUrl !== null) {
-      await chrome.downloads.download({
-        url: job.screenshotDataUrl,
-        filename: `peel-screenshot-${stamp}.png`,
-        saveAs: false,
-      });
-    }
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  await downloadBlob(JSON.stringify(job.evidence, null, 2), 'application/json', `peel-evidence-${stamp}.json`);
+  if (job.screenshotDataUrl !== null) {
+    await chrome.downloads.download({ url: job.screenshotDataUrl, filename: `peel-screenshot-${stamp}.png`, saveAs: false });
   }
 }
 
-async function downloadMarkdown(job: CaptureJob): Promise<void> {
-  if (job.markdown === null) return;
-  const blob = new Blob([job.markdown], { type: 'text/markdown' });
-  const url = URL.createObjectURL(blob);
-  try {
-    await chrome.downloads.download({
-      url,
-      filename: job.mdFileName ?? 'peel-it-capture.md',
-      saveAs: false,
-    });
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  }
+// -- expandable regions -----------------------------------------------------------
+
+/** A height-animating wrapper (grid rows 0fr -> 1fr). */
+function reveal(open: boolean): { outer: HTMLDivElement; inner: HTMLDivElement } {
+  const outer = el('div', 'reveal');
+  outer.dataset.open = String(open);
+  const inner = el('div', 'reveal-inner');
+  outer.append(inner);
+  return { outer, inner };
 }
 
-function buildActions(entry: EntryView): HTMLElement | null {
-  const record = recordsById.get(entry.id);
-  if (record === undefined || isCaptureStub(record)) return null;
-  const job: CaptureJob = record;
-  const actions = el('div', 'entry-actions');
-
-  if (job.markdown !== null) {
-    const copyMd = el('button', 'action-button', 'Copy MD');
-    copyMd.type = 'button';
-    copyMd.addEventListener('click', () => {
-      void copyText(copyMd, job.markdown as string);
-    });
-    actions.append(copyMd);
-
-    const download = el('button', 'action-button', 'Download MD again');
-    download.type = 'button';
-    download.addEventListener('click', () => {
-      void downloadMarkdown(job);
-    });
-    actions.append(download);
-  }
-
-  const copyEvidence = el('button', 'action-button', 'Copy evidence JSON');
-  copyEvidence.type = 'button';
-  copyEvidence.addEventListener('click', () => {
-    void copyText(copyEvidence, JSON.stringify(job.evidence, null, 2));
-  });
-  actions.append(copyEvidence);
-
-  const downloadPack = el('button', 'action-button', 'Download evidence pack');
-  downloadPack.type = 'button';
-  downloadPack.addEventListener('click', () => {
-    void downloadEvidencePack(job);
-  });
-  actions.append(downloadPack);
-
-  // Deep Watch (Phase 2): a second, live pass over this capture's
-  // component. Hidden once a watch has been merged into the job.
-  if (!job.evidence.deepWatch) {
-    if (watchingJobId === job.id) {
-      const stop = el('button', 'action-button', 'Stop deep watch');
-      stop.type = 'button';
-      stop.addEventListener('click', () => {
-        stop.textContent = 'Stopping...';
-        void sendDeep({ type: 'peel:deep-stop', jobId: job.id }).then((res) => {
-          if (!res.ok) stop.textContent = res.error ?? 'Stop failed';
-        });
-      });
-      actions.append(stop);
-    } else if (watchingJobId === null) {
-      const start = el('button', 'action-button', 'Deep watch');
-      start.type = 'button';
-      start.addEventListener('click', () => {
-        start.textContent = 'Arming + reloading the page...';
-        void sendDeep({ type: 'peel:deep-start', jobId: job.id }).then((res) => {
-          if (!res.ok) {
-            start.textContent = res.error ?? 'Could not start';
-          }
-        });
-      });
-      actions.append(start);
-    }
-  }
-
-  return actions;
+function setOpen(outer: HTMLElement, trigger: HTMLElement, open: boolean): void {
+  outer.classList.add('animating');
+  outer.dataset.open = String(open);
+  trigger.setAttribute('aria-expanded', String(open));
+  window.setTimeout(() => outer.classList.remove('animating'), 520);
 }
 
-function buildEntry(entry: EntryView): HTMLLIElement {
-  const item = el('li', 'entry');
-  item.dataset.state = entry.state;
+// -- token views ---------------------------------------------------------------------
 
-  const head = el('button', 'entry-head');
+function tokenSection(
+  jobId: string,
+  key: string,
+  title: string,
+  meta: string,
+  build: (body: HTMLElement) => void,
+): HTMLElement {
+  const id = `${jobId}:${key}`;
+  if (!openSections.has(`${id}:closed`) && !openSections.has(id) && key === 'colours') openSections.add(id);
+  const open = openSections.has(id);
+  const section = el('section', 'tk');
+  const head = el('button', 'tk-head');
   head.type = 'button';
+  head.setAttribute('aria-expanded', String(open));
+  head.append(el('span', 'tk-title', title), el('span', 'tk-meta', meta));
+  const chev = el('span', 'chev');
+  chev.innerHTML = ICON.chevron;
+  head.append(chev);
+  const { outer, inner } = reveal(open);
+  const body = el('div', 'tk-body');
+  build(body);
+  inner.append(body);
+  head.addEventListener('click', () => {
+    const next = !openSections.has(id);
+    if (next) {
+      openSections.add(id);
+      openSections.delete(`${id}:closed`);
+    } else {
+      openSections.delete(id);
+      openSections.add(`${id}:closed`);
+    }
+    setOpen(outer, head, next);
+  });
+  section.append(head, outer);
+  return section;
+}
+
+function pill(text: string, className = 'pill'): HTMLElement {
+  return el('span', className, text);
+}
+
+function buildTokens(job: CaptureJob, insights: Insights): HTMLElement {
+  const wrap = el('div', 'tokens');
+
+  if (insights.swatches.length > 0) {
+    wrap.append(
+      tokenSection(job.id, 'colours', 'Colours', `${insights.swatches.length} tokens`, (body) => {
+        const list = el('div', 'swatches');
+        for (const s of insights.swatches) {
+          const row = el('button', 'swatch');
+          row.type = 'button';
+          row.title = `Copy ${s.hex}`;
+          const chip = el('span', 'sw');
+          chip.style.background = s.css;
+          row.append(chip, el('span', 'sw-hex', s.alphaPct !== null ? `${s.hex} · ${s.alphaPct}%` : s.hex));
+          row.append(el('span', 'sw-count', `${s.count} ${s.count === 1 ? 'use' : 'uses'}`));
+          row.addEventListener('click', () => {
+            void navigator.clipboard.writeText(s.hex).then(
+              () => {
+                row.classList.add('copied');
+                window.setTimeout(() => row.classList.remove('copied'), 900);
+              },
+              () => undefined,
+            );
+          });
+          list.append(row);
+        }
+        body.append(list);
+      }),
+    );
+  }
+
+  if (insights.fonts.length > 0) {
+    const sizes = new Set(insights.fonts.flatMap((f) => f.sizesPx));
+    wrap.append(
+      tokenSection(
+        job.id,
+        'type',
+        'Typography',
+        `${insights.fonts.length} ${insights.fonts.length === 1 ? 'font' : 'fonts'}, ${sizes.size} sizes`,
+        (body) => {
+          for (const font of insights.fonts) {
+            const spec = el('div', 'specimen');
+            const aa = el('span', 'aa', 'Aa');
+            aa.style.fontFamily = `"${font.family}", var(--peel-font-sans)`;
+            const info = el('div', 'spec-info');
+            info.append(el('span', 'spec-name', font.family), el('span', 'spec-sub', `${font.count} text ${font.count === 1 ? 'element' : 'elements'}`));
+            spec.append(aa, info);
+            body.append(spec);
+            const rows = el('div', 'pill-rows');
+            const sizeRow = el('div', 'pill-row');
+            for (const size of font.sizesPx) sizeRow.append(pill(`${size}px`));
+            const weightRow = el('div', 'pill-row');
+            for (const weight of font.weights) weightRow.append(pill(String(weight), 'pill pill-quiet'));
+            rows.append(sizeRow, weightRow);
+            body.append(rows);
+          }
+        },
+      ),
+    );
+  }
+
+  if (insights.spacingPx.length + insights.radii.length + insights.shadows.length > 0) {
+    wrap.append(
+      tokenSection(job.id, 'space', 'Spacing and shape', `${insights.spacingPx.length} steps`, (body) => {
+        if (insights.spacingPx.length > 0) {
+          body.append(el('p', 'tk-label', 'Spacing'));
+          const scale = el('div', 'space-scale');
+          const max = Math.max(...insights.spacingPx, 1);
+          for (const v of insights.spacingPx) {
+            const row = el('div', 'space-row');
+            const bar = el('span', 'space-bar');
+            bar.style.width = `${Math.max(4, (v / max) * 100)}%`;
+            row.append(el('span', 'space-v', `${v}px`), bar);
+            scale.append(row);
+          }
+          body.append(scale);
+        }
+        if (insights.radii.length > 0) {
+          body.append(el('p', 'tk-label', 'Corner radii'));
+          const row = el('div', 'radii');
+          for (const r of insights.radii.slice(0, 8)) {
+            const item = el('div', 'radius');
+            const box = el('span', 'radius-box');
+            box.style.borderRadius = r;
+            item.append(box, el('span', 'radius-v', r));
+            row.append(item);
+          }
+          body.append(row);
+        }
+        if (insights.shadows.length > 0) {
+          body.append(el('p', 'tk-label', 'Shadows'));
+          const row = el('div', 'shadows');
+          for (const s of insights.shadows) {
+            const item = el('div', 'shadow');
+            const box = el('span', 'shadow-box');
+            box.style.boxShadow = s;
+            item.append(box, el('code', 'shadow-v', s));
+            row.append(item);
+          }
+          body.append(row);
+        }
+      }),
+    );
+  }
+
+  const stackMeta =
+    insights.bundlesSearched > 0
+      ? `${insights.stack.length} found in ${insights.bundlesSearched} ${insights.bundlesSearched === 1 ? 'bundle' : 'bundles'}`
+      : 'not searched';
+  wrap.append(
+    tokenSection(job.id, 'stack', 'Stack', stackMeta, (body) => {
+      if (insights.stack.length === 0) {
+        body.append(el('p', 'tk-empty', 'No framework or service markers found in the fetched bundles.'));
+      } else {
+        const row = el('div', 'pill-row');
+        for (const item of insights.stack) row.append(pill(item.label, 'pill pill-stack'));
+        body.append(row);
+      }
+      const facts: string[] = [];
+      if (insights.componentHits > 0) facts.push(`${insights.componentHits} bundle hits for this component's own ids and classes`);
+      if (insights.liveCalls !== null) facts.push(`Deep Watch: ${insights.liveCalls.matched} of ${insights.liveCalls.all} live calls matched`);
+      for (const f of facts) body.append(el('p', 'tk-fact', f));
+    }),
+  );
+  return wrap;
+}
+
+function buildMd(job: CaptureJob): HTMLElement {
+  const wrap = el('div', 'md');
+  if (job.markdown === null) {
+    wrap.append(el('p', 'tk-empty', 'The Magic MD was not generated for this capture. The evidence was saved.'));
+    return wrap;
+  }
+  const meta = el('div', 'md-meta');
+  meta.append(el('span', 'md-file', job.mdFileName ?? 'peel-it-capture.md'), el('span', 'md-size', approxTokens(job.markdown)));
+  const pre = el('pre', 'md-pre');
+  // The evidence half is what is specific to this capture; start there.
+  const at = job.markdown.indexOf('## §1');
+  pre.textContent = at > 0 ? job.markdown.slice(at) : job.markdown;
+  wrap.append(meta, pre);
+  return wrap;
+}
+
+function buildStages(entry: EntryView): HTMLElement {
+  const wrap = el('div', 'stages');
+  for (const phase of entry.phases) {
+    const row = el('div', `stage stage-${phase.tone}`);
+    row.append(el('span', 'stage-dot'), el('span', 'stage-label', phase.label), el('span', 'stage-detail', phase.detail));
+    wrap.append(row);
+  }
+  if (entry.warnings.length > 0) {
+    const box = el('div', 'warnings');
+    box.append(el('p', 'warnings-title', `${entry.warnings.length} ${entry.warnings.length === 1 ? 'warning' : 'warnings'}`));
+    const ul = el('ul');
+    for (const w of entry.warnings) ul.append(el('li', '', w));
+    box.append(ul);
+    wrap.append(box);
+  }
+  return wrap;
+}
+
+// -- segmented control ---------------------------------------------------------------
+
+function segmented(jobId: string, panes: Record<Tab, HTMLElement>): HTMLElement {
+  const wrap = el('div', 'seg-wrap');
+  const seg = el('div', 'seg');
+  seg.setAttribute('role', 'tablist');
+  const thumb = el('span', 'seg-thumb');
+  seg.append(thumb);
+  const labels: [Tab, string][] = [
+    ['tokens', 'Tokens'],
+    ['md', 'Magic MD'],
+    ['stages', 'Stages'],
+  ];
+  const current = tabById.get(jobId) ?? 'tokens';
+  const stage = el('div', 'seg-stage');
+  const buttons: HTMLButtonElement[] = [];
+  const select = (tab: Tab, animate: boolean): void => {
+    tabById.set(jobId, tab);
+    const index = labels.findIndex(([t]) => t === tab);
+    seg.style.setProperty('--i', String(index));
+    for (const [i, b] of buttons.entries()) b.setAttribute('aria-selected', String(i === index));
+    stage.replaceChildren(panes[tab]);
+    if (animate) {
+      panes[tab].classList.remove('pane-in');
+      void panes[tab].offsetWidth;
+      panes[tab].classList.add('pane-in');
+    }
+  };
+  for (const [tab, label] of labels) {
+    const b = el('button', 'seg-btn', label);
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.addEventListener('click', () => select(tab, true));
+    buttons.push(b);
+    seg.append(b);
+  }
+  select(current, false);
+  wrap.append(seg, stage);
+  return wrap;
+}
+
+// -- cards -----------------------------------------------------------------------------
+
+function buildActions(job: CaptureJob): HTMLElement {
+  const bar = el('div', 'actions');
+  if (job.markdown !== null) {
+    const copy = el('button', 'btn btn-primary btn-wide');
+    copy.type = 'button';
+    copy.innerHTML = `${ICON.copy}<span>Copy Magic MD</span>`;
+    copy.addEventListener('click', () => void copyText(copy, job.markdown as string, 'Copied'));
+    bar.append(copy);
+    bar.append(
+      iconButton(ICON.download, 'Download the .md again', (b) => {
+        void downloadBlob(job.markdown as string, 'text/markdown', job.mdFileName ?? 'peel-it-capture.md').then(
+          () => confirm(b, true),
+          () => confirm(b, false),
+        );
+      }),
+    );
+  }
+  bar.append(iconButton(ICON.json, 'Copy evidence JSON', (b) => void copyText(b, JSON.stringify(job.evidence, null, 2))));
+  bar.append(
+    iconButton(ICON.pack, 'Download evidence pack (JSON + screenshot)', (b) => {
+      void downloadEvidencePack(job).then(
+        () => confirm(b, true),
+        () => confirm(b, false),
+      );
+    }),
+  );
+  return bar;
+}
+
+function buildDeep(job: CaptureJob): HTMLElement | null {
+  if (job.evidence.deepWatch) return null;
+  if (watchingJobId !== null) return null; // the banner owns Stop
+  const row = el('button', 'deep');
+  row.type = 'button';
+  row.innerHTML = `${ICON.eye}<span class="deep-text"><b>Deep Watch</b><span>Reload the page and record the calls this component makes while you use it.</span></span>`;
+  row.addEventListener('click', () => {
+    row.classList.add('is-busy');
+    const label = row.querySelector('.deep-text span');
+    if (label) label.textContent = 'Arming and reloading the page…';
+    void sendDeep({ type: 'peel:deep-start', jobId: job.id }).then((res) => {
+      if (!res.ok && label) {
+        row.classList.remove('is-busy');
+        label.textContent = res.error ?? 'Could not start.';
+      }
+    });
+  });
+  return row;
+}
+
+function titleCase(profile: string): string {
+  const lower = profile.toLowerCase().replace('-', ' ');
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function buildCard(entry: EntryView, index: number): HTMLLIElement {
+  const record = recordsById.get(entry.id);
+  const job = record !== undefined && !isCaptureStub(record) ? record : null;
+  const item = el('li', 'card');
+  item.dataset.state = entry.state;
+  if (!seenIds.has(entry.id)) {
+    item.classList.add(firstRender ? 'enter-soft' : 'enter');
+    item.style.setProperty('--stagger', String(firstRender ? Math.min(index, 6) : 0));
+    seenIds.add(entry.id);
+  }
   const expanded = expandedIds.has(entry.id);
+
+  const head = el('button', 'card-head');
+  head.type = 'button';
   head.setAttribute('aria-expanded', String(expanded));
 
-  const main = el('span', 'entry-main');
-  main.append(el('span', 'entry-label', entry.label));
-  if (entry.notePreview !== null) {
-    main.append(el('span', 'entry-note', entry.notePreview));
+  const thumb = el('span', 'thumb');
+  if (job?.screenshotDataUrl) {
+    const img = el('img');
+    img.src = job.screenshotDataUrl;
+    img.alt = '';
+    thumb.append(img);
+  } else {
+    thumb.classList.add('thumb-empty');
+    thumb.innerHTML = ICON.region;
   }
-  head.append(main);
 
-  const side = el('span', 'entry-side');
-  side.append(el('span', 'entry-time', entry.timeLabel));
-  const chip = el('span', `chip chip-${entry.chipTone}`, entry.chipText);
-  side.append(chip);
-  const chevron = el('span', 'entry-chevron');
-  chevron.setAttribute('aria-hidden', 'true');
-  side.append(chevron);
-  head.append(side);
+  const main = el('span', 'card-main');
+  main.append(el('span', 'card-title', entry.title));
+  main.title = entry.label;
+  const metaParts = [entry.host, entry.timeLabel];
+  if (job !== null && job.evidence.intentProfile !== 'DEFAULT') metaParts.push(titleCase(job.evidence.intentProfile));
+  if (job !== null && job.evidence.deepWatch) metaParts.push('Deep Watch');
+  main.append(el('span', 'card-meta', metaParts.filter(Boolean).join(' · ')));
+  if (entry.notePreview !== null) main.append(el('span', 'card-note', `“${entry.notePreview}”`));
+
+  const side = el('span', 'card-side');
+  side.append(el('span', `chip chip-${entry.chipTone}`, entry.chipText));
+  const chev = el('span', 'chev');
+  chev.innerHTML = ICON.chevron;
+  side.append(chev);
+
+  head.append(thumb, main, side);
   item.append(head);
 
-  if (entry.errorLine !== null) {
-    item.append(el('p', 'entry-error', entry.errorLine));
-  }
+  if (entry.errorLine !== null) item.append(el('p', 'card-error', entry.errorLine));
 
-  const body = el('div', 'entry-body');
-  body.hidden = !expanded;
-
-  const phases = el('div', 'phase-rows');
-  for (const phase of entry.phases) {
-    const row = el('div', `phase phase-${phase.tone}`);
-    row.append(el('span', 'phase-label', phase.label));
-    row.append(el('span', 'phase-detail', phase.detail));
-    phases.append(row);
-  }
-  body.append(phases);
-
-  if (entry.warnings.length > 0) {
-    const warnings = el('div', 'entry-warnings');
-    warnings.append(el('p', 'warnings-title', 'Warnings'));
-    const list = el('ul', 'warnings-list');
-    for (const warning of entry.warnings) {
-      list.append(el('li', 'warning-item', warning));
+  const { outer, inner } = reveal(expanded);
+  const body = el('div', 'card-body');
+  if (job !== null) {
+    if (job.screenshotDataUrl) {
+      const shot = el('figure', 'shot');
+      const img = el('img');
+      img.src = job.screenshotDataUrl;
+      img.alt = 'Screenshot of the captured region';
+      shot.append(img);
+      body.append(shot);
     }
-    warnings.append(list);
-    body.append(warnings);
+    body.append(buildActions(job));
+    const deep = buildDeep(job);
+    if (deep) body.append(deep);
+    body.append(
+      segmented(job.id, {
+        tokens: buildTokens(job, buildInsights(job.evidence)),
+        md: buildMd(job),
+        stages: buildStages(entry),
+      }),
+    );
+  } else {
+    body.append(buildStages(entry));
   }
-
-  const actions = buildActions(entry);
-  if (actions !== null) body.append(actions);
-  item.append(body);
+  inner.append(body);
+  item.append(outer);
 
   head.addEventListener('click', () => {
-    const nowExpanded = body.hidden;
-    body.hidden = !nowExpanded;
-    head.setAttribute('aria-expanded', String(nowExpanded));
-    if (nowExpanded) {
-      expandedIds.add(entry.id);
-    } else {
-      expandedIds.delete(entry.id);
-    }
+    const next = !expandedIds.has(entry.id);
+    if (next) expandedIds.add(entry.id);
+    else expandedIds.delete(entry.id);
+    setOpen(outer, head, next);
   });
-
   return item;
 }
 
+// -- render ------------------------------------------------------------------------------
+
 async function refresh(): Promise<void> {
   const records = await loadRecords();
-  recordsById = new Map(records.map((record) => [record.id, record]));
+  recordsById = new Map(records.map((r) => [r.id, r]));
   const view = buildPanelView(records, Date.now());
 
-  // The user's shape: one single line while writing, nothing more.
   statusEl.hidden = !view.writing;
+  watchBanner.hidden = watchingJobId === null;
 
-  listEl.replaceChildren(...view.entries.map(buildEntry));
-  emptyEl.hidden = view.entries.length > 0;
+  // A brand-new finished capture opens itself: the result is what the
+  // person came to the panel for.
+  for (const entry of view.entries) {
+    if (!seenIds.has(entry.id) && !firstRender && (entry.state === 'ready' || entry.state === 'partial')) {
+      expandedIds.add(entry.id);
+    }
+  }
+
+  listEl.replaceChildren(...view.entries.map((entry, i) => buildCard(entry, i)));
+  const hasEntries = view.entries.length > 0;
+  emptyEl.hidden = hasEntries || view.writing;
+  sectionHead.hidden = !hasEntries;
+  countEl.textContent = `${view.entries.length} ${view.entries.length === 1 ? 'capture' : 'captures'}`;
+  firstRender = false;
 }
+
+startButton.addEventListener('click', () => {
+  void chrome.runtime.sendMessage({ type: 'peel:panel-start' }).catch(() => undefined);
+});
+
+watchStop.addEventListener('click', () => {
+  if (watchingJobId === null) return;
+  watchStop.disabled = true;
+  watchStop.textContent = 'Stopping…';
+  void sendDeep({ type: 'peel:deep-stop', jobId: watchingJobId }).then((res) => {
+    watchStop.disabled = false;
+    watchStop.textContent = res.ok ? 'Stop' : (res.error ?? 'Stop failed');
+  });
+});
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'session') return;
   const touched = Object.keys(changes).some(
-    (key) => key === JOBS_INDEX_KEY || key.startsWith('peel:job:'),
+    (key) => key === JOBS_INDEX_KEY || key.startsWith('peel:job:') || key.startsWith('peel:deep-arm:'),
   );
   if (touched) void refresh();
 });

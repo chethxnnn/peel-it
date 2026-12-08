@@ -78,6 +78,41 @@ export function collectScriptInventory(): ScriptInventory {
   };
 }
 
+/**
+ * The raw script URLs the worker should fetch for the recipe pass
+ * (v0.7.0). Two fixes over reading the inventory:
+ *   1. The inventory's URLs are SCRUBBED for display; fetching a
+ *      scrubbed URL ("chunk-AbCd....js") 404s, so the recipe pass
+ *      silently lost any bundle whose path carried a hash or token.
+ *      These raw URLs go to the worker only and are never stored.
+ *   2. document.scripts misses every lazily imported chunk (Vite,
+ *      webpack, Next.js code splitting load most of an app that way),
+ *      so script resources from resource timing are added after the
+ *      tag-declared ones.
+ */
+export function collectFetchableScriptUrls(limit = 30): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string): void => {
+    if (raw === '' || seen.has(raw)) return;
+    if (!raw.startsWith('http://') && !raw.startsWith('https://')) return;
+    seen.add(raw);
+    urls.push(raw);
+  };
+  for (const script of document.scripts) add(script.src);
+  for (const entry of performance.getEntriesByType('resource')) {
+    const timing = entry as PerformanceResourceTiming;
+    let path = '';
+    try {
+      path = new URL(timing.name).pathname;
+    } catch {
+      continue;
+    }
+    if (timing.initiatorType === 'script' || /\.m?js$/i.test(path)) add(timing.name);
+  }
+  return urls.slice(0, limit);
+}
+
 // -- C6: network summary from resource timing -------------------------
 
 export function collectNetworkSummary(): NetworkSummary {

@@ -105,3 +105,12 @@ describe('relatedTokens (v0.6.5)', () => {
     expect(tokens).not.toContain('style-scope');
   });
 });
+
+describe('scrubAttr (v0.7.0 privacy)', () => {
+  it('withholds URL queries in href/action and scrubs tokens', async () => {
+    const { scrubAttr } = await import('../src/capture/dom-digest');
+    expect(scrubAttr('href', '/cart?session=AbC123XyZ789QwErTy456')).toBe('/cart?[query withheld]');
+    expect(scrubAttr('data-id', 'AbC123XyZ789QwErTy456')).toBe('AbC1...');
+    expect(scrubAttr('aria-label', 'Search Acme')).toBe('Search Acme');
+  });
+});

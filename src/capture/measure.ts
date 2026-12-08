@@ -215,12 +215,19 @@ function buildContext(refs: RefEntry[], selection: Rect): SurroundingContext {
   return { landmarks, headingAbove, pageTitle: document.title };
 }
 
-export function measureSelection(selection: Rect): MeasureResult {
+/**
+ * `scope` (v0.7.0): in element-pick mode only the picked element's own
+ * subtree is measured. Measuring by rectangle alone pulled in sticky
+ * headers, floating badges and neighbours that merely overlapped the
+ * picked element's box.
+ */
+export function measureSelection(selection: Rect, scope?: Element | null): MeasureResult {
   const refs: RefEntry[] = [];
   let totalIntersecting = 0;
   for (const el of document.querySelectorAll<HTMLElement>('body *')) {
     if (el.id === 'peel-it-overlay-host') continue;
     if (SKIP_TAGS.has(el.tagName)) continue;
+    if (scope != null && !scope.contains(el)) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
     if (!intersects(rect, selection)) continue;
@@ -231,9 +238,12 @@ export function measureSelection(selection: Rect): MeasureResult {
   }
 
   // Reading order: row by row (16 px bands), left to right inside a row.
+  // v0.7.0: bands use the vertical CENTRE with a 24 px band, so a
+  // 26 px logo and a 37 px search box on the same header row land in
+  // the same band (top-edge bands put the input before the logo).
   refs.sort((a, b) => {
-    const rowA = Math.floor(a.rect.y / 16);
-    const rowB = Math.floor(b.rect.y / 16);
+    const rowA = Math.floor((a.rect.y + a.rect.height / 2) / 24);
+    const rowB = Math.floor((b.rect.y + b.rect.height / 2) / 24);
     if (rowA !== rowB) return rowA - rowB;
     if (a.rect.x !== b.rect.x) return a.rect.x - b.rect.x;
     return a.rect.y - b.rect.y;

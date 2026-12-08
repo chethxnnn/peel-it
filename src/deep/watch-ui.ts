@@ -27,6 +27,7 @@ interface WatchState {
   inputsInComponent: number;
   mutationCount: number;
   textChanges: string[];
+  interactionTimesMs: number[];
   lastText: string;
   componentHtmlBefore: string | null;
   onClick: (event: Event) => void;
@@ -70,19 +71,28 @@ function mountChip(onStop: () => void): HTMLDivElement {
   const shadow = host.attachShadow({ mode: 'closed' });
   const chip = document.createElement('div');
   chip.style.cssText =
-    'display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:999px;' +
-    'background:rgba(28,28,30,0.88);color:#fff;font:13px -apple-system,"Segoe UI",sans-serif;' +
-    'backdrop-filter:blur(20px) saturate(180%);box-shadow:0 8px 28px rgba(0,0,0,0.35);';
+    'display:flex;align-items:center;gap:10px;padding:7px 7px 7px 14px;border-radius:999px;' +
+    'background:rgba(22,22,24,0.86);color:rgba(255,255,255,0.86);' +
+    'font:500 12.5px -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",sans-serif;' +
+    '-webkit-font-smoothing:antialiased;backdrop-filter:blur(20px) saturate(180%);' +
+    'box-shadow:0 14px 40px rgba(0,0,0,0.3),inset 0 0 0 0.5px rgba(255,255,255,0.12);' +
+    'animation:peelChipIn 480ms cubic-bezier(0.34,1.3,0.64,1) both;';
+  const keyframes = document.createElement('style');
+  keyframes.textContent =
+    '@keyframes peelChipIn{from{opacity:0;transform:translateY(12px) scale(.96)}}' +
+    '@keyframes peelLive{0%{box-shadow:0 0 0 0 rgba(255,69,58,.5)}100%{box-shadow:0 0 0 7px rgba(255,69,58,0)}}' +
+    '@media (prefers-reduced-motion: reduce){*{animation:none!important}}';
+  shadow.append(keyframes);
   const dot = document.createElement('span');
   dot.style.cssText =
-    'width:8px;height:8px;border-radius:50%;background:#f5a623;flex:none;';
+    'width:8px;height:8px;border-radius:50%;background:#ff453a;flex:none;animation:peelLive 1.6s ease-out infinite;';
   const label = document.createElement('span');
-  label.textContent = 'Peel It is watching this component';
+  label.textContent = 'Deep Watch is recording this component';
   const button = document.createElement('button');
   button.textContent = 'Stop';
   button.style.cssText =
-    'border:0;border-radius:999px;padding:4px 12px;background:#0071e3;color:#fff;' +
-    'font:600 12px -apple-system,"Segoe UI",sans-serif;cursor:pointer;';
+    'border:0;border-radius:999px;height:26px;padding:0 12px;background:#fff;color:#111113;' +
+    'font:600 12px -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",sans-serif;cursor:pointer;';
   button.addEventListener('click', onStop);
   chip.append(dot, label, button);
   shadow.append(chip);
@@ -110,12 +120,14 @@ export function beginWatch(input: {
     inputsInComponent: 0,
     mutationCount: 0,
     textChanges: [],
+    interactionTimesMs: [],
     lastText: component ? visibleText(component) : '',
     componentHtmlBefore: component ? component.outerHTML : null,
     onClick: (event) => {
       const target = event.target as Node | null;
       if (component && target && component.contains(target)) {
         state.clicksInComponent += 1;
+        state.interactionTimesMs.push(performance.now());
       } else {
         state.clicksElsewhere += 1;
       }
@@ -124,6 +136,7 @@ export function beginWatch(input: {
       const target = event.target as Node | null;
       if (component && target && component.contains(target)) {
         state.inputsInComponent += 1;
+        state.interactionTimesMs.push(performance.now());
       }
     },
   };
@@ -182,7 +195,12 @@ export async function endWatch(token: string): Promise<{
   componentFound: boolean;
 }> {
   if (active === null || active.token !== token) {
-    return { rawRecords: [], interactions: null, componentFound: false };
+    // v0.7.0: the interaction half never began (Stop came before the
+    // worker's begin message landed), but the page-world recorder has
+    // been recording since document_start. Harvest it anyway instead
+    // of throwing every recorded call away.
+    const rawRecords = await harvestRecorder(token);
+    return { rawRecords, interactions: null, componentFound: false };
   }
   const state = active;
   const rawRecords = await harvestRecorder(token);
@@ -194,6 +212,7 @@ export async function endWatch(token: string): Promise<{
     textChanges: state.textChanges,
     componentHtmlBefore: state.componentHtmlBefore,
     componentHtmlAfter: state.component ? state.component.outerHTML : null,
+    interactionTimesMs: state.interactionTimesMs,
   };
   const componentFound = state.component !== null;
   endWatchSilently();

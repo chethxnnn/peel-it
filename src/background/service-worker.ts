@@ -41,6 +41,7 @@ import {
   type BaselineEntry,
   type RawDeepRecord,
 } from '../deep/shape';
+import { scrubTokenLike } from '../capture/redact';
 import { summarizeInteractions, type RawInteractionLog } from '../deep/interactions';
 
 /**
@@ -169,6 +170,16 @@ const MAX_FILE_CHARS = 1_500_000; // approx 1.5 MB of text per bundle
 const MAX_TOTAL_CHARS = 6_000_000; // approx 6 MB across the whole pass
 const FETCH_TIMEOUT_MS = 8_000;
 
+/** Raw fetch URLs never reach the evidence: origin + path only, then scrubbed. */
+function stripQuery(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url.split(/[?#]/)[0] ?? url;
+  }
+}
+
 function basenameOf(url: string): string {
   try {
     const parsed = new URL(url);
@@ -227,20 +238,20 @@ async function handleRunRecipes(
     let totalChars = 0;
     for (const { url, result } of settled) {
       if ('failure' in result) {
-        failedFiles.push({ url, reason: result.failure });
+        failedFiles.push({ url: scrubTokenLike(stripQuery(url)), reason: result.failure });
         continue;
       }
       if (totalChars + result.text.length > MAX_TOTAL_CHARS) {
         failedFiles.push({
-          url,
+          url: scrubTokenLike(stripQuery(url)),
           reason: 'skipped: total bundle cap (6 MB) reached',
         });
         continue;
       }
       totalChars += result.text.length;
-      const name = basenameOf(url);
+      const name = scrubTokenLike(basenameOf(url));
       corpus.push({ name, text: result.text });
-      filesFetched.push({ url, file: name, bytes: result.text.length });
+      filesFetched.push({ url: scrubTokenLike(stripQuery(url)), file: name, bytes: result.text.length });
     }
 
     const report: RecipeReport = {
@@ -430,6 +441,7 @@ const DEEP_BOOT_ID = 'peel-deep-boot';
 const DEEP_RECORDER_ID = 'peel-deep-recorder';
 const BASELINE_CAP = 400;
 
+const earlyStatus = new Map<string, number>();
 const baselineByTab = new Map<string, Map<string, BaselineEntry & { seen: number }>>();
 
 function baselineFor(tabId: number): Map<string, BaselineEntry & { seen: number }> {
@@ -481,6 +493,9 @@ if (isWebRequestAvailable()) {
   chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
     if (details.tabId < 0) return;
+    // v0.7.0: the extension's own chunks (chrome-extension://...) were
+    // landing in the user's call table, extension id and all.
+    if (!details.url.startsWith('http://') && !details.url.startsWith('https://')) return;
     void armForTab(details.tabId).then((arm) => {
       if (!arm) return;
       const map = baselineFor(details.tabId);
@@ -491,7 +506,7 @@ if (isWebRequestAvailable()) {
       map.set(details.requestId, {
         method: details.method,
         url: shapeUrl(details.url),
-        status: null,
+        status: earlyStatus.get(details.requestId) ?? null,
         seen: Date.now(),
       });
     });
@@ -502,7 +517,18 @@ if (isWebRequestAvailable()) {
     (details) => {
       if (details.tabId < 0) return;
       const entry = baselineByTab.get(String(details.tabId))?.get(details.requestId);
-      if (entry) entry.status = details.statusCode;
+      if (entry) {
+        entry.status = details.statusCode;
+      } else {
+        // v0.7.0 RACE FIX: onBeforeRequest records the row only after an
+        // async arm lookup, so fast responses (cache hits, localhost)
+        // completed first and their status was lost ("-" in the table).
+        earlyStatus.set(details.requestId, details.statusCode);
+        if (earlyStatus.size > BASELINE_CAP) {
+          const first = earlyStatus.keys().next().value;
+          if (first !== undefined) earlyStatus.delete(first);
+        }
+      }
     },
     { urls: ['<all_urls>'] },
   );
@@ -591,6 +617,27 @@ async function handleDeepStart(jobId: string): Promise<DeepStartStopResponse> {
         persistAcrossSessions: false,
       },
     ]);
+    // v0.7.0 RACE FIX: the load listener is registered BEFORE the
+    // reload. Registered after, a fast page could finish loading in
+    // between, the 'complete' event was missed, and the interaction
+    // watch only began after the 15 s fallback - anything the user did
+    // in that window was lost without a word.
+    let loadDone: () => void = () => undefined;
+    const loaded = new Promise<void>((resolve) => {
+      loadDone = resolve;
+    });
+    const timer = setTimeout(() => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      loadDone();
+    }, 15000);
+    const listener = (tabId: number, info: chrome.tabs.TabChangeInfo): void => {
+      if (tabId === tab.id && info.status === 'complete') {
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(listener);
+        loadDone();
+      }
+    };
+    chrome.tabs.onUpdated.addListener(listener);
     await chrome.tabs.reload(tab.id);
     // Begin the interaction watch once the reload settles. The wait
     // is best-effort: if the load event never reaches us, begin
@@ -599,32 +646,24 @@ async function handleDeepStart(jobId: string): Promise<DeepStartStopResponse> {
     const begin = async (): Promise<void> => {
       const fresh = await loadJob(jobId);
       if (!fresh) return;
-      try {
-        await chrome.tabs.sendMessage(tab.id!, {
-          type: 'peel:deep-begin',
-          jobId,
-          token: arm.token,
-          rootId: fresh.evidence.domDigest.root?.id ?? null,
-          rect: fresh.evidence.captureFacts.selection.rect,
-        });
-      } catch {
-        // The content script may have been blocked on this page.
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        try {
+          await chrome.tabs.sendMessage(tab.id!, {
+            type: 'peel:deep-begin',
+            jobId,
+            token: arm.token,
+            rootId: fresh.evidence.domDigest.root?.id ?? null,
+            rect: fresh.evidence.captureFacts.selection.rect,
+          });
+          return;
+        } catch {
+          // Content script not listening yet (document_idle comes a
+          // beat after 'complete' on some pages): retry briefly.
+          await new Promise((r) => setTimeout(r, 300));
+        }
       }
     };
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        chrome.tabs.onUpdated.removeListener(listener);
-        resolve();
-      }, 15000);
-      const listener = (tabId: number, info: chrome.tabs.TabChangeInfo): void => {
-        if (tabId === tab.id && info.status === 'complete') {
-          clearTimeout(timer);
-          chrome.tabs.onUpdated.removeListener(listener);
-          resolve();
-        }
-      };
-      chrome.tabs.onUpdated.addListener(listener);
-    });
+    await loaded;
     await begin();
     return { ok: true, error: null };
   } catch (err) {
@@ -713,6 +752,9 @@ async function handleDeepStop(jobId: string): Promise<DeepStartStopResponse> {
       baseline,
       tokens,
       relevantHosts,
+      pageUrl: job.evidence.captureFacts.url,
+      interactionTimesMs:
+        (endResponse?.interactions as RawInteractionLog | null)?.interactionTimesMs ?? [],
       capped: false,
     });
     const interactions = summarizeInteractions(
@@ -771,6 +813,17 @@ async function handleDeepTokenRequest(
 // -- Message routing ----------------------------------------------------
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // v0.8: the side panel's Peel button is a fourth door to the same
+  // toggle the toolbar icon, Alt+L and the context menu use.
+  if (
+    typeof message === 'object' &&
+    message !== null &&
+    (message as { type?: unknown }).type === 'peel:panel-start' &&
+    sender.tab === undefined
+  ) {
+    void toggleOverlayOnActiveTab();
+    return false;
+  }
   if (isCaptureScreenshotMessage(message)) {
     void handleScreenshot(sender).then(sendResponse);
     return true;

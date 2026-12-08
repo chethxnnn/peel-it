@@ -38,6 +38,9 @@ export interface EntryView {
   state: EntryState;
   /** Component (or page title) plus host, e.g. "form#nav-search on amazon.in". */
   label: string;
+  /** v0.8: the label's two halves, for the panel's title and meta lines. */
+  title: string;
+  host: string;
   /** The note, trimmed and shortened for one line; null when none. */
   notePreview: string | null;
   /** Local capture time, "HH:MM". */
@@ -121,6 +124,7 @@ function epochOf(iso: string): number {
 // -- Labels -------------------------------------------------------------
 
 function rootLabel(root: DomDigestNode): string {
+  if (root.tag === 'region') return `Region of ${counted(root.children.length + root.truncatedChildren, 'block', 'blocks')}`;
   return root.id !== null && root.id !== '' ? `${root.tag}#${root.id}` : root.tag;
 }
 
@@ -172,7 +176,9 @@ function jobPhases(job: CaptureJob): PhaseRow[] {
   const specWritten = evidence.visualSpec.trim() !== '';
   rows.push({
     label: 'Measurements',
-    detail: `${counted(measured, 'element', 'elements')} measured; Visual Spec ${specWritten ? 'written' : 'is empty'}`,
+    // v0.7.0: this count is the digest's subtree, not the measurement
+    // pass (the Visual Spec states its own count); say what it is.
+    detail: `Visual Spec ${specWritten ? 'written' : 'is empty'}; ${counted(measured, 'element', 'elements')} in the captured DOM`,
     tone: measured > 0 && specWritten ? 'ok' : 'warn',
   });
 
@@ -272,6 +278,8 @@ function jobToEntry(job: CaptureJob): EntryView {
     id: job.id,
     state: partial ? 'partial' : 'ready',
     label: jobLabel(job),
+    title: componentOf(job) ?? (evidence.captureFacts.title !== '' ? evidence.captureFacts.title : hostnameOf(evidence.captureFacts.url)),
+    host: hostnameOf(evidence.captureFacts.url),
     notePreview: notePreviewOf(evidence.note),
     timeLabel: formatTimeLabel(evidence.captureFacts.capturedAt),
     sortKey: epochOf(evidence.captureFacts.capturedAt),
@@ -291,6 +299,8 @@ function stubToEntry(stub: CaptureStub, nowMs: number): EntryView {
   const base = {
     id: stub.id,
     label: stubLabel(stub),
+    title: stubLabel(stub),
+    host: stub.url !== '' ? hostnameOf(stub.url) : '',
     notePreview: notePreviewOf(stub.note),
     timeLabel: formatTimeLabel(stub.startedAt),
     sortKey: startedMs,

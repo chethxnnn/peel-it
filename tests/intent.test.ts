@@ -37,3 +37,17 @@ describe('classifyIntent', () => {
     expect(classifyIntent('how does the Instagram algorithm work')).toBe('LEARN');
   });
 });
+
+describe('classifyIntent whole-word matching (v0.7.0)', () => {
+  it('does not fire on keywords hidden inside other words', () => {
+    // "rapid" must not read as DATA's "api"; "network" must not read as "work".
+    expect(classifyIntent('why is this so rapid')).toBe('FUNCTIONALITY');
+    expect(classifyIntent('show me the network tab')).toBe('FUNCTIONALITY');
+    expect(classifyIntent('the lookup results')).toBe('FUNCTIONALITY');
+  });
+  it('still matches stems', () => {
+    expect(classifyIntent('building one like this')).toBe('BUILD');
+    expect(classifyIntent('how it works')).toBe('FUNCTIONALITY');
+    expect(classifyIntent('which APIs does it call')).toBe('DATA');
+  });
+});

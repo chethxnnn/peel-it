@@ -165,7 +165,7 @@ describe('recordToEntry: a complete job', () => {
       'Captured: 774 x 49 px region',
     );
     expect(phaseFor(entry.phases, 'Measurements').detail).toBe(
-      '42 elements measured; Visual Spec written',
+      'Visual Spec written; 42 elements in the captured DOM',
     );
     expect(phaseFor(entry.phases, 'DOM digest').detail).toBe(
       'form#nav-search with 42 elements in its subtree',
@@ -227,7 +227,7 @@ describe('recordToEntry: a partial job', () => {
       tone: 'warn',
     });
     expect(phaseFor(entry.phases, 'Measurements').detail).toBe(
-      '0 elements measured; Visual Spec is empty',
+      'Visual Spec is empty; 0 elements in the captured DOM',
     );
     expect(phaseFor(entry.phases, 'DOM digest').detail).toBe(
       'No DOM root could be isolated for this region',

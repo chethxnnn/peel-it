@@ -152,3 +152,26 @@ describe('runRecipes precision (false-positive regressions)', () => {
     expect(rowFor(runRecipes([generic]), 'vue').status).toBe('not-found');
   });
 });
+
+describe('recipe precision (v0.7.0)', () => {
+  const prose: CorpusFile = {
+    name: 'prose.js',
+    text: 'console.log("probably fine, graphql not used here; firebase-free; created by our oauth-less build; create table later; svelte-like; THREE. steps");',
+  };
+  it('prose mentions of product names are not findings', () => {
+    const results = runRecipes([prose]);
+    for (const id of ['firebase', 'graphql', 'oauth', 'sql-schema', 'svelte', 'threejs']) {
+      expect(rowFor(results, id).status).toBe('not-found');
+    }
+  });
+  it('code-shaped markers still hit', () => {
+    const code: CorpusFile = {
+      name: 'app.js',
+      text: 'fetch("/api/graphql?op=q"); const app = initializeApp({ apiKey: "x", authDomain: "demo.firebaseapp.com" }); const ws = new WebSocket(url); location.href = "https://idp.example.com/oauth2/authorize?client_id=1";',
+    };
+    const results = runRecipes([code]);
+    for (const id of ['firebase', 'graphql', 'oauth', 'websocket']) {
+      expect(rowFor(results, id).status).toBe('found');
+    }
+  });
+});

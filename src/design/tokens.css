@@ -1,78 +1,125 @@
 /*
- * Peel It - design tokens.
+ * Peel It - design tokens (v0.8 redesign).
  *
- * One source of truth for the Apple-grade design system, shared by the
- * side panel (linked directly) and the content-script overlay (injected
- * into its Shadow DOM root - see src/content/overlay.css, which @imports
- * the same values through the build).
+ * One source of truth for the side panel (linked directly) and the
+ * on-page overlay (injected into its Shadow DOM root).
  *
- * Principles: system type stack (SF on Apple devices, native elsewhere),
- * one accent, frosted materials, hairline borders, spring motion,
- * generous radii. No webfonts - the UI must render instantly and offline.
+ * Direction: a quiet, premium inspector. Neutral greys, white cards on
+ * a soft ground, one graphite primary, colour reserved for meaning
+ * (status) and for the page's own tokens, which the panel shows as
+ * real swatches. Motion is spring-based and short; everything that
+ * moves has a reason (enter, expand, confirm).
+ *
+ * The panel bundles Inter Variable so it renders identically on
+ * Windows and macOS. The overlay lives inside other people's pages,
+ * where an extension font cannot be declared from a shadow root, so it
+ * uses the platform UI face (SF Pro on Mac, Segoe UI Variable on
+ * Windows), which is what native overlays use anyway.
  */
 
-/* `:root` covers normal documents (side panel); `:host` covers the
-   overlay's Shadow DOM, where :root matches nothing. Same tokens, both
-   worlds - that is the point of this file. */
 :root,
 :host {
   /* Type */
-  --peel-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "SF Pro Display", Inter, "Segoe UI", system-ui, sans-serif;
-  --peel-text-caption: 11px;
+  --peel-font-sans: 'Inter Variable', -apple-system, BlinkMacSystemFont,
+    'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --peel-font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text',
+    'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --peel-font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'JetBrains Mono',
+    Menlo, Consolas, monospace;
+  --peel-text-micro: 11px;
+  --peel-text-caption: 12px;
   --peel-text-footnote: 13px;
-  --peel-text-body: 15px;
-  --peel-text-title: 20px;
+  --peel-text-body: 14px;
+  --peel-text-title: 17px;
   --peel-weight-regular: 400;
   --peel-weight-medium: 500;
   --peel-weight-semibold: 600;
+  --peel-weight-bold: 680;
 
-  /* Colour */
-  --peel-accent: #0071e3; /* Apple blue - actions, focus */
-  --peel-peel: #ffcd50; /* amber - the peel mark / selection */
+  /* Colour - light */
+  --peel-ground: #f4f4f6;
+  --peel-surface: #ffffff;
+  --peel-surface-2: #f7f7f9;
+  --peel-sunken: #efeff2;
   --peel-label: #1d1d1f;
-  --peel-label-secondary: rgba(0, 0, 0, 0.56);
-  --peel-label-tertiary: rgba(0, 0, 0, 0.36);
+  --peel-label-secondary: #6e6e73;
+  --peel-label-tertiary: #a1a1a6;
+  --peel-hairline: rgba(0, 0, 0, 0.07);
+  --peel-hairline-strong: rgba(0, 0, 0, 0.12);
+  --peel-primary: #1d1d1f;
+  --peel-on-primary: #ffffff;
+  --peel-focus: rgba(0, 113, 227, 0.45);
+  --peel-brand: #e8a800; /* the peel mark only */
+  --peel-ok: #248a3d;
+  --peel-ok-bg: rgba(36, 138, 61, 0.1);
+  --peel-warn: #a05a00;
+  --peel-warn-bg: rgba(255, 159, 10, 0.14);
+  --peel-bad: #c4161c;
+  --peel-bad-bg: rgba(215, 0, 21, 0.08);
+  --peel-live: #ff453a;
 
   /* Materials */
-  --peel-material: rgba(250, 250, 252, 0.72);
-  --peel-material-blur: blur(20px) saturate(180%);
-  --peel-hairline: rgba(0, 0, 0, 0.08);
-  --peel-shadow-card: 0 8px 32px rgba(0, 0, 0, 0.14),
-    0 2px 8px rgba(0, 0, 0, 0.08);
-  --peel-dim: rgba(10, 10, 14, 0.45); /* spotlight dim over the page */
+  --peel-material: rgba(252, 252, 253, 0.8);
+  --peel-material-blur: blur(24px) saturate(180%);
+  --peel-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --peel-shadow-2: 0 2px 6px rgba(0, 0, 0, 0.05), 0 10px 30px rgba(0, 0, 0, 0.07);
+  --peel-shadow-float: 0 18px 50px rgba(0, 0, 0, 0.22), 0 4px 12px rgba(0, 0, 0, 0.1),
+    0 0 0 0.5px rgba(0, 0, 0, 0.1);
+  --peel-dim: rgba(8, 8, 10, 0.38);
 
   /* Shape */
-  --peel-radius-card: 16px;
-  --peel-radius-chip: 10px;
-  --peel-radius-input: 10px;
+  --peel-radius-xs: 6px;
+  --peel-radius-sm: 9px;
+  --peel-radius-md: 12px;
+  --peel-radius-lg: 16px;
+  --peel-radius-xl: 20px;
 
-  /* Motion - Apple-style spring approximations (CSS can't do real
-     springs; these cubics are the house curves from the design spec).
-     Durations are short: UI must feel instant, exit ≤ 120ms. */
+  /* Motion. CSS cannot run a true spring; these curves are the closest
+     well-behaved approximations (critically damped, a hint of settle). */
   --peel-spring: cubic-bezier(0.32, 0.72, 0, 1);
-  --peel-ease-out: cubic-bezier(0.25, 1, 0.5, 1);
-  --peel-duration-enter: 240ms;
+  --peel-spring-bounce: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --peel-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --peel-duration-fast: 160ms;
+  --peel-duration-enter: 380ms;
+  --peel-duration-expand: 460ms;
   --peel-duration-exit: 120ms;
 }
 
 @media (prefers-color-scheme: dark) {
   :root,
   :host {
+    --peel-ground: #0e0e10;
+    --peel-surface: #1b1b1e;
+    --peel-surface-2: #222226;
+    --peel-sunken: #141416;
     --peel-label: #f5f5f7;
-    --peel-label-secondary: rgba(255, 255, 255, 0.6);
-    --peel-label-tertiary: rgba(255, 255, 255, 0.4);
-    --peel-material: rgba(36, 36, 40, 0.72);
-    --peel-hairline: rgba(255, 255, 255, 0.12);
-    --peel-shadow-card: 0 8px 32px rgba(0, 0, 0, 0.44),
-      0 2px 8px rgba(0, 0, 0, 0.3);
+    --peel-label-secondary: #a1a1a8;
+    --peel-label-tertiary: #6b6b72;
+    --peel-hairline: rgba(255, 255, 255, 0.08);
+    --peel-hairline-strong: rgba(255, 255, 255, 0.14);
+    --peel-primary: #f5f5f7;
+    --peel-on-primary: #111113;
+    --peel-focus: rgba(100, 170, 255, 0.55);
+    --peel-brand: #ffc72c;
+    --peel-ok: #4bd17a;
+    --peel-ok-bg: rgba(48, 209, 88, 0.14);
+    --peel-warn: #ffb547;
+    --peel-warn-bg: rgba(255, 159, 10, 0.16);
+    --peel-bad: #ff6b6b;
+    --peel-bad-bg: rgba(255, 69, 58, 0.14);
+    --peel-material: rgba(30, 30, 33, 0.8);
+    --peel-shadow-1: 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+    --peel-shadow-2: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 10px 30px rgba(0, 0, 0, 0.4);
+    --peel-shadow-float: 0 20px 60px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.1);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root,
   :host {
+    --peel-duration-fast: 0ms;
     --peel-duration-enter: 0ms;
+    --peel-duration-expand: 0ms;
     --peel-duration-exit: 0ms;
   }
 }

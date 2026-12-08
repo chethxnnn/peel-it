@@ -53,6 +53,7 @@ export class PeelOverlay {
   private readonly input: HTMLInputElement;
   private readonly goButton: HTMLButtonElement;
   private readonly statusEl: HTMLParagraphElement;
+  private readonly targetLabel: HTMLSpanElement;
 
   private state: OverlayState = 'picking';
   private dragOrigin: Point | null = null;
@@ -92,7 +93,7 @@ export class PeelOverlay {
     style.textContent = `${tokensCss}\n${overlayCss}`;
     shadow.appendChild(style);
 
-    this.stage = el('div', 'peel-stage');
+    this.stage = el('div', 'peel-stage is-picking');
     this.dim = el('div', 'peel-dim');
     this.rectEl = el('div', 'peel-rect');
     this.rectEl.hidden = true;
@@ -100,21 +101,40 @@ export class PeelOverlay {
     this.chip.hidden = true;
     this.hint = el('div', 'peel-hint');
     this.hint.innerHTML =
-      'Click an element to pick it, or drag for a region &nbsp;·&nbsp; <kbd>↑</kbd> parent &nbsp;<kbd>↓</kbd> child &nbsp;·&nbsp; <kbd>Esc</kbd> to cancel';
+      '<span><b>Click</b> to pick</span><i></i><span><b>Drag</b> for a region</span><i></i><span><kbd>↑</kbd><kbd>↓</kbd> climb</span><i></i><span><kbd>esc</kbd> cancel</span>';
 
+    // The note card (v0.8 redesign): a compact command surface. Header
+    // names what was selected; quick prompts fill the note with phrasing
+    // the intent classifier already understands; one primary action.
     this.card = el('div', 'peel-card');
     this.card.hidden = true;
-    const label = el('label', 'peel-card-label');
-    label.textContent = 'Ask something - or nothing at all';
-    const row = el('div', 'peel-card-row');
+    const header = el('div', 'peel-card-head');
+    header.innerHTML =
+      '<svg viewBox="0 0 32 32" width="18" height="18" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="8" fill="currentColor"/><rect x="8.5" y="8.5" width="15" height="15" rx="3" fill="none" stroke="var(--peel-on-primary)" stroke-width="2.4"/><path d="M23.5 8.5V15L17 8.5Z" fill="var(--peel-brand)"/></svg><span class="peel-card-title">Peel It</span>';
+    this.targetLabel = el('span', 'peel-card-target');
+    header.append(this.targetLabel);
     this.input = document.createElement('input');
     this.input.className = 'peel-card-input';
     this.input.type = 'text';
-    this.input.placeholder = 'How does this work?';
+    this.input.placeholder = 'Ask anything about it…';
+    this.input.setAttribute('aria-label', 'Your question (optional)');
+    const prompts = el('div', 'peel-card-prompts');
+    for (const text of ['How does it work?', 'Rebuild this', 'Styling and layout', 'Where is the data from?']) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'peel-prompt';
+      chip.textContent = text;
+      chip.addEventListener('click', () => {
+        this.input.value = text;
+        this.input.focus();
+      });
+      chip.addEventListener('keydown', (event) => event.stopPropagation());
+      prompts.append(chip);
+    }
     this.goButton = document.createElement('button');
     this.goButton.className = 'peel-card-go';
     this.goButton.type = 'button';
-    this.goButton.textContent = 'Peel it';
+    this.goButton.innerHTML = 'Peel it <kbd>⏎</kbd>';
     this.goButton.addEventListener('click', this.handleGo);
     // Same seal for keys pressed while the button holds focus.
     this.goButton.addEventListener('keydown', (event) => event.stopPropagation());
@@ -132,10 +152,10 @@ export class PeelOverlay {
     this.input.addEventListener('keyup', (event) => event.stopPropagation());
     this.input.addEventListener('keypress', (event) => event.stopPropagation());
     this.statusEl = el('p', 'peel-card-note');
-    this.statusEl.textContent =
-      'The note is optional - with no note, Peel It runs the full analysis.';
-    row.append(this.input, this.goButton);
-    this.card.append(label, row, this.statusEl);
+    this.statusEl.textContent = 'Leave blank for a full analysis.';
+    const footer = el('div', 'peel-card-foot');
+    footer.append(this.statusEl, this.goButton);
+    this.card.append(header, this.input, prompts, footer);
 
     this.stage.append(this.dim, this.rectEl, this.chip, this.hint, this.card);
     shadow.appendChild(this.stage);
@@ -237,6 +257,7 @@ export class PeelOverlay {
       );
       if (travelled > MIN_SELECTION_PX) {
         this.state = 'dragging';
+        this.stage.classList.remove('is-picking');
         this.dragOrigin = this.downPoint;
         this.dragCurrent = point;
         this.downPoint = null;
@@ -276,6 +297,7 @@ export class PeelOverlay {
     if (rect.width < MIN_SELECTION_PX || rect.height < MIN_SELECTION_PX) {
       // A click, not a selection - return to picking cleanly.
       this.state = 'picking';
+      this.stage.classList.add('is-picking');
       this.rectEl.hidden = true;
       this.chip.hidden = true;
       this.dim.hidden = false;
@@ -284,6 +306,7 @@ export class PeelOverlay {
     }
     this.selection = rect;
     this.state = 'selected';
+    this.stage.classList.add('is-selected');
     this.render(); // settle the rect precisely at its final geometry
     this.showCard(rect);
   };
@@ -331,6 +354,8 @@ export class PeelOverlay {
     this.pickedElement = target;
     this.selection = rect;
     this.state = 'selected';
+    this.stage.classList.remove('is-picking');
+    this.stage.classList.add('is-selected');
     this.dim.hidden = true;
     this.hint.hidden = true;
     this.rectEl.hidden = false;
@@ -488,6 +513,12 @@ export class PeelOverlay {
    * overlapping the selection is acceptable, leaving the screen is not.
    */
   private showCard(rect: Rect): void {
+    const picked = this.pickedElement;
+    this.targetLabel.textContent =
+      picked !== null
+        ? `${elementDescriptor({ tag: picked.tagName, id: picked.id, classes: [...picked.classList], text: ownTextOf(picked) })} · ${formatSizeLabel(rect)}`
+        : `Region · ${formatSizeLabel(rect)}`;
+    this.chip.hidden = true;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const gap = FLOAT_GAP_PX;

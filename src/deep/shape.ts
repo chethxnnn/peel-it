@@ -45,6 +45,7 @@ export interface BaselineEntry {
 }
 
 const BODY_CAP = 1500;
+export const INTERACTION_WINDOW_MS = 2500;
 const STACK_FRAMES = 3;
 
 export function shapeUrl(raw: string): string {
@@ -158,9 +159,35 @@ export function shapeDeepRecords(input: {
   tokens: string[];
   /** Trusted endpoint hostnames for exact-match relevance (v0.5.4). */
   relevantHosts?: string[];
+  /**
+   * performance.now() stamps of clicks/inputs inside the component
+   * (v0.7.0). A call that starts within INTERACTION_WINDOW_MS after
+   * one is the component's own traffic: typing "head" into a search
+   * box and seeing /api/suggest four times is the clearest relevance
+   * signal there is, and token matching alone missed it whenever the
+   * endpoint was same-origin and named nothing from the DOM.
+   */
+  interactionTimesMs?: number[];
+  /**
+   * The captured page's URL (v0.7.0). Page code often calls fetch with
+   * a RELATIVE url ("/api/suggest"); unresolved, it never matched the
+   * baseline's absolute URL, so every such call appeared twice.
+   */
+  pageUrl?: string;
   capped: boolean;
 }): ShapedDeep {
+  const absolute = (raw: string): string => {
+    if (input.pageUrl === undefined) return raw;
+    try {
+      return new URL(raw, input.pageUrl).href;
+    } catch {
+      return raw;
+    }
+  };
   const relevantHosts = (input.relevantHosts ?? []).map((h) => h.toLowerCase());
+  const times = input.interactionTimesMs ?? [];
+  const followsInteraction = (atMs: number): boolean =>
+    times.some((t) => atMs >= t && atMs - t <= INTERACTION_WINDOW_MS);
   const calls: DeepCall[] = [];
   const events: DeepEvent[] = [];
   let installedAtMs: number | null = null;
@@ -182,7 +209,7 @@ export function shapeDeepRecords(input: {
       case 'fetch':
       case 'beacon':
       case 'xhr': {
-        const url = shapeUrl(record.url ?? '');
+        const url = shapeUrl(absolute(record.url ?? ''));
         const corroborated = takeBaseline(record.method ?? 'GET', url);
         const call: DeepCall = {
           channel: record.kind as DeepCall['channel'],
@@ -196,7 +223,8 @@ export function shapeDeepRecords(input: {
           atMs,
           relevant: false,
         };
-        call.relevant = isRelevant(call, input.tokens, relevantHosts);
+        call.relevant =
+          isRelevant(call, input.tokens, relevantHosts) || followsInteraction(call.atMs);
         calls.push(call);
         break;
       }
@@ -246,7 +274,8 @@ export function shapeDeepRecords(input: {
       atMs: leftover.atMs ?? 0,
       relevant: false,
     };
-    call.relevant = isRelevant(call, input.tokens, relevantHosts);
+    call.relevant =
+          isRelevant(call, input.tokens, relevantHosts) || followsInteraction(call.atMs);
     calls.push(call);
   }
 

@@ -11,7 +11,7 @@ install and run REA for a deep investigation; plain chat tools (including
 mobile) follow the REA method embedded in the file over the captured
 evidence. Free, open-source, local: no backend, no API key, no account.
 
-> **Status: v0.6.0 - Phase 3 begins: element-pick mode.** Click an
+> **Status: v0.8.0 - redesigned lens and side panel (inspector-style token cards, Inter, spring motion) on top of the v0.7.0 audit fixes.** Click an
 > element to pick exactly that component (ArrowUp climbs to its
 > parent, ArrowDown returns or descends), or drag for a region as
 > before; press **Peel it** and Peel It captures the evidence and
@@ -267,16 +267,16 @@ chipped "Partial" when anything degraded.
   listed in `recipeReport.failedFiles` and in `warnings`, and the
   affected recipes degrade to bounded negatives over whatever was
   fetched - they are never presented as proof of absence.
-- **Selection kind is "region" only.** Element-pick captures are
-  not built yet; the panel's label derivation already handles the
-  element label when one exists.
+- **Viewport only.** A selection is clamped to the visible viewport
+  and the page cannot scroll while the overlay is up, so a component
+  taller than the window is captured only in part.
 - **No Bridge, no auto-delivery, no REA bootstrap.** All later steps.
 
 ## Develop
 
 ```sh
 npm run dev     # Vite watch build (reload the extension to pick up changes)
-npm test        # Vitest - pure-module unit tests (113 tests)
+npm test        # Vitest - pure-module unit tests (173 tests)
 npm run build   # typecheck (tsc --noEmit, strict) + production build
 ```
 

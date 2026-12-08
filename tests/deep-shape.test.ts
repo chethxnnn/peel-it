@@ -242,3 +242,37 @@ describe('shapeDeepRecords v0.5.4 relevance precision', () => {
     expect(shaped.calls[0]?.stackTop).toContain('fetchWrapper');
   });
 });
+
+describe('interaction-timed relevance (v0.7.0)', () => {
+  it('marks calls that start right after a component interaction', async () => {
+    const { shapeDeepRecords } = await import('../src/deep/shape');
+    const shaped = shapeDeepRecords({
+      raw: [
+        { kind: 'fetch', atMs: 5000, method: 'GET', url: 'http://localhost/api/suggest?q=h' },
+        { kind: 'fetch', atMs: 20000, method: 'GET', url: 'http://localhost/telemetry' },
+      ],
+      baseline: [],
+      tokens: [],
+      relevantHosts: [],
+      interactionTimesMs: [4900],
+      capped: false,
+    });
+    expect(shaped.calls.map((c) => c.relevant)).toEqual([true, false]);
+  });
+});
+
+describe('relative fetch URLs (v0.7.0)', () => {
+  it('resolve against the page and corroborate with the baseline instead of duplicating', async () => {
+    const { shapeDeepRecords } = await import('../src/deep/shape');
+    const shaped = shapeDeepRecords({
+      raw: [{ kind: 'fetch', atMs: 100, method: 'GET', url: '/api/suggest?q=a' }],
+      baseline: [{ method: 'GET', url: 'http://localhost:8765/api/suggest', status: 404, atMs: 105 }],
+      tokens: [],
+      pageUrl: 'http://localhost:8765/',
+      capped: false,
+    });
+    expect(shaped.calls).toHaveLength(1);
+    expect(shaped.calls[0]?.url).toBe('http://localhost:8765/api/suggest');
+    expect(shaped.calls[0]?.status).toBe(404);
+  });
+});

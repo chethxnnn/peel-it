@@ -1,21 +1,17 @@
-/*
- * Overlay styles - injected into the overlay's Shadow DOM together with
- * tokens.css (see overlay.ts). Everything is namespaced under .peel-*
- * and lives in the shadow tree, so host-page CSS can neither leak in
- * nor be affected by these rules.
- */
+/* On-page overlay (v0.8 redesign), scoped inside a closed shadow root.
+   Tokens come from src/design/tokens.css (injected alongside).
+   The overlay uses the platform UI face: an extension font cannot be
+   declared from inside a page's shadow root. */
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
 }
 
-/* Belt and braces alongside the host's inline styles (overlay.ts):
-   the overlay lives at the very top of the page's stacking order so
-   sticky headers/navigation can never paint above it or swallow the
-   drag. !important here outranks ordinary page rules targeting the
-   host element. */
+/* The host must win the page's stacking war (see overlay.ts). */
 :host {
   position: fixed !important;
   inset: 0 !important;
@@ -27,201 +23,333 @@
   position: fixed;
   inset: 0;
   pointer-events: auto;
-  font-family: var(--peel-font-sans);
+  font-family: var(--peel-font-ui);
+  -webkit-font-smoothing: antialiased;
   cursor: crosshair;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
-  animation: peel-fade-in var(--peel-duration-enter) var(--peel-spring);
+  animation: peel-fade 260ms var(--peel-ease-out);
 }
 
-@keyframes peel-fade-in {
+.peel-stage.is-picking {
+  cursor: default;
+}
+
+@keyframes peel-fade {
   from {
     opacity: 0;
   }
-  to {
-    opacity: 1;
-  }
 }
 
-/* Full-page dim shown before the drag starts. Once dragging, the
-   selection rect itself carries the dim (box-shadow trick) so the
-   selected area stays perfectly clear. */
 .peel-dim {
   position: absolute;
   inset: 0;
   background: var(--peel-dim);
 }
 
-.peel-dim[hidden] {
+.peel-dim[hidden],
+.peel-rect[hidden],
+.peel-chip[hidden],
+.peel-hint[hidden],
+.peel-card[hidden] {
   display: none;
 }
 
-/* The selection rectangle. The enormous box-shadow paints the dim
-   everywhere EXCEPT inside the rect - a spotlight with one element.
-   Positioned via transform (GPU-friendly); width/height set from the
-   drag geometry. */
+/* The selection: a clean white hairline with a soft halo, and the rest
+   of the page dimmed by the rect's own spread shadow. */
 .peel-rect {
   position: absolute;
   left: 0;
   top: 0;
-  border: 1.5px solid var(--peel-peel);
-  background: rgba(255, 205, 80, 0.07);
-  box-shadow: 0 0 0 9999px var(--peel-dim);
+  border-radius: 4px;
+  box-shadow:
+    0 0 0 1.5px rgba(255, 255, 255, 0.95),
+    0 0 0 4px rgba(255, 255, 255, 0.18),
+    0 0 0 9999px var(--peel-dim);
+  background: rgba(255, 255, 255, 0.04);
   pointer-events: none;
   will-change: transform, width, height;
 }
 
-.peel-rect[hidden] {
-  display: none;
+/* Pick mode glides between elements; a drag tracks the pointer 1:1. */
+.is-picking .peel-rect {
+  transition:
+    transform 170ms var(--peel-spring),
+    width 170ms var(--peel-spring),
+    height 170ms var(--peel-spring);
 }
 
-/* Live size chip that follows the rect. */
+.is-selected .peel-rect {
+  animation: peel-lock 420ms var(--peel-spring-bounce);
+}
+
+@keyframes peel-lock {
+  0% {
+    box-shadow:
+      0 0 0 1.5px rgba(255, 255, 255, 0.95),
+      0 0 0 10px rgba(255, 255, 255, 0.28),
+      0 0 0 9999px var(--peel-dim);
+  }
+}
+
 .peel-chip {
   position: absolute;
   left: 0;
   top: 0;
-  padding: 3px 8px;
-  border-radius: var(--peel-radius-chip);
-  background: var(--peel-material);
-  -webkit-backdrop-filter: var(--peel-material-blur);
-  backdrop-filter: var(--peel-material-blur);
-  border: 1px solid var(--peel-hairline);
-  color: var(--peel-label);
-  font-size: var(--peel-text-caption);
-  font-weight: var(--peel-weight-medium);
+  height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: rgba(22, 22, 24, 0.86);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  backdrop-filter: blur(16px) saturate(180%);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25), inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
   will-change: transform;
 }
 
-.peel-chip[hidden] {
-  display: none;
+.is-picking .peel-chip {
+  transition: transform 170ms var(--peel-spring);
 }
 
-/* Instruction hint, shown until the first drag starts. */
 .peel-hint {
   position: absolute;
   left: 50%;
-  top: 20px;
+  bottom: 22px;
   transform: translateX(-50%);
-  padding: 7px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
   border-radius: 999px;
-  background: var(--peel-material);
-  -webkit-backdrop-filter: var(--peel-material-blur);
-  backdrop-filter: var(--peel-material-blur);
-  border: 1px solid var(--peel-hairline);
-  box-shadow: var(--peel-shadow-card);
-  color: var(--peel-label);
-  font-size: var(--peel-text-footnote);
-  font-weight: var(--peel-weight-medium);
+  background: rgba(22, 22, 24, 0.82);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28), inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12.5px;
+  white-space: nowrap;
   pointer-events: none;
+  animation: peel-hint-in 520ms var(--peel-spring) both;
+  animation-delay: 80ms;
 }
 
-.peel-hint[hidden] {
-  display: none;
+@keyframes peel-hint-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.98);
+  }
+}
+
+.peel-hint b {
+  color: #fff;
+  font-weight: 600;
+}
+
+.peel-hint i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
 }
 
 .peel-hint kbd {
-  font-family: inherit;
-  font-size: var(--peel-text-caption);
-  color: var(--peel-label-secondary);
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  margin-right: 2px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font: 600 10.5px var(--peel-font-ui);
 }
 
-/* The note card that appears next to a finished selection. Step 1:
-   shape only - the input is live (so the feel is testable) but the Go
-   button is disabled until capture is wired in Step 2. */
+/* -- the note card -------------------------------------------------- */
+
 .peel-card {
   position: absolute;
-  width: 280px;
+  width: 360px;
+  max-width: calc(100vw - 24px);
   padding: 12px;
-  border-radius: var(--peel-radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 18px;
   background: var(--peel-material);
   -webkit-backdrop-filter: var(--peel-material-blur);
   backdrop-filter: var(--peel-material-blur);
-  border: 1px solid var(--peel-hairline);
-  box-shadow: var(--peel-shadow-card);
+  box-shadow: var(--peel-shadow-float);
+  color: var(--peel-label);
   cursor: default;
-  animation: peel-card-in var(--peel-duration-enter) var(--peel-spring);
-}
-
-.peel-card[hidden] {
-  display: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transform-origin: top left;
+  animation: peel-card-in 440ms var(--peel-spring-bounce) both;
 }
 
 @keyframes peel-card-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(-6px) scale(0.94);
   }
 }
 
-.peel-card-label {
-  display: block;
-  margin-bottom: 8px;
-  color: var(--peel-label);
-  font-size: var(--peel-text-footnote);
-  font-weight: var(--peel-weight-semibold);
-}
-
-.peel-card-row {
+.peel-card-head {
   display: flex;
+  align-items: center;
   gap: 8px;
+  padding: 0 2px;
+  color: var(--peel-primary);
+}
+
+.peel-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--peel-label);
+}
+
+.peel-card-target {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--peel-label-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .peel-card-input {
-  flex: 1;
-  min-width: 0;
-  padding: 7px 10px;
-  border-radius: var(--peel-radius-input);
-  border: 1px solid var(--peel-hairline);
-  background: rgba(255, 255, 255, 0.55);
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 0;
+  background: var(--peel-sunken);
+  box-shadow: inset 0 0 0 0.5px var(--peel-hairline-strong);
   color: var(--peel-label);
-  font: inherit;
-  font-size: var(--peel-text-footnote);
+  font: 400 14.5px var(--peel-font-ui);
+  letter-spacing: -0.005em;
   outline: none;
+  transition: box-shadow var(--peel-duration-fast) ease, background-color var(--peel-duration-fast) ease;
+}
+
+.peel-card-input::placeholder {
+  color: var(--peel-label-tertiary);
 }
 
 .peel-card-input:focus {
-  border-color: var(--peel-accent);
-  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.25);
+  background: var(--peel-surface);
+  box-shadow: inset 0 0 0 1px var(--peel-hairline-strong), 0 0 0 4px var(--peel-focus);
 }
 
-.peel-card-input:disabled {
-  opacity: 0.55;
+.peel-card-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
-@media (prefers-color-scheme: dark) {
-  .peel-card-input {
-    background: rgba(255, 255, 255, 0.08);
-  }
-}
-
-.peel-card-go {
-  padding: 7px 14px;
-  border: none;
-  border-radius: var(--peel-radius-input);
-  background: var(--peel-accent);
-  color: #fff;
-  font: inherit;
-  font-size: var(--peel-text-footnote);
-  font-weight: var(--peel-weight-semibold);
+.peel-prompt {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--peel-surface);
+  box-shadow: inset 0 0 0 0.5px var(--peel-hairline-strong);
+  color: var(--peel-label-secondary);
+  font: 500 12px var(--peel-font-ui);
   cursor: pointer;
+  transition:
+    transform var(--peel-duration-fast) var(--peel-spring),
+    color var(--peel-duration-fast) ease,
+    background-color var(--peel-duration-fast) ease;
 }
 
-.peel-card-go:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.peel-prompt:hover {
+  color: var(--peel-label);
+  background: var(--peel-surface-2);
+}
+
+.peel-prompt:active {
+  transform: scale(0.96);
+}
+
+.peel-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 2px;
 }
 
 .peel-card-note {
-  margin-top: 8px;
-  color: var(--peel-label-secondary);
-  font-size: var(--peel-text-caption);
-  line-height: 1.45;
+  flex: 1;
+  font-size: 11.5px;
+  color: var(--peel-label-tertiary);
+  line-height: 1.35;
+}
+
+.peel-card-go {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--peel-primary);
+  color: var(--peel-on-primary);
+  font: 600 13px var(--peel-font-ui);
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+  transition: transform var(--peel-duration-fast) var(--peel-spring), opacity var(--peel-duration-fast) ease;
+}
+
+.peel-card-go:hover {
+  opacity: 0.9;
+}
+
+.peel-card-go:active {
+  transform: scale(0.96);
+}
+
+.peel-card-go kbd {
+  display: inline-grid;
+  place-items: center;
+  height: 18px;
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--peel-on-primary) 18%, transparent);
+  font: 600 11px var(--peel-font-ui);
+}
+
+.peel-card button:focus-visible {
+  outline: 2px solid var(--peel-focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .peel-stage,
+  .peel-card,
+  .peel-hint,
+  .is-selected .peel-rect {
+    animation: none;
+  }
+  .is-picking .peel-rect,
+  .is-picking .peel-chip {
+    transition: none;
+  }
 }

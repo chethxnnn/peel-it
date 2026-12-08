@@ -24,6 +24,7 @@ import { buildDomDigest } from './dom-digest';
 import { classifyIntent } from './intent';
 import { measureSelection } from './measure';
 import {
+  collectFetchableScriptUrls,
   collectNetworkSummary,
   collectScriptInventory,
   collectStorageHints,
@@ -165,30 +166,10 @@ export async function runCapture(
     },
   };
 
-  // Tell the worker the capture has started, right now: it writes a
-  // stub record so the side panel can show its single "Writing your
-  // MD file..." line from the moment Go was pressed. This is a panel
-  // nicety only - if it fails, the capture proceeds regardless.
-  try {
-    await sendToWorker<JobAckResponse>(
-      {
-        type: 'peel:job-started',
-        jobId,
-        url: facts.url,
-        title: facts.title,
-        note: request.note,
-        startedAt: capturedAt,
-      },
-      isJobAckResponseShape,
-    );
-  } catch {
-    // The panel simply will not show the writing line for this job.
-  }
-
   // C2 + C3 + C4: measurements, digest, Visual Spec, style summary.
   let measured: ReturnType<typeof measureSelection> | null = null;
   try {
-    measured = measureSelection(rect);
+    measured = measureSelection(rect, request.rootElement ?? null);
   } catch {
     warnings.push('Measurement pass failed; the Visual Spec is empty for this capture.');
   }
@@ -255,14 +236,40 @@ export async function runCapture(
     warnings.push('Screenshot failed; the capture has no image.');
   }
 
+  // v0.7.0 ORDER FIX: the job-started message also asks the worker to
+  // open the side panel, and an opening panel narrows the viewport and
+  // reflows the page. Sent before measurement (as it was), the rect the
+  // user drew no longer matched the page that got measured and
+  // photographed. It now goes out only after the page-side evidence
+  // and the screenshot are frozen.
+  //
+  // Tell the worker the capture has started: it writes a
+  // stub record so the side panel can show its single "Writing your
+  // MD file..." line from the moment Go was pressed. This is a panel
+  // nicety only - if it fails, the capture proceeds regardless.
+  try {
+    await sendToWorker<JobAckResponse>(
+      {
+        type: 'peel:job-started',
+        jobId,
+        url: facts.url,
+        title: facts.title,
+        note: request.note,
+        startedAt: capturedAt,
+      },
+      isJobAckResponseShape,
+    );
+  } catch {
+    // The panel simply will not show the writing line for this job.
+  }
+
   // C8: recipe pass in the worker over the external script bundles.
-  const scriptUrls = [
-    ...new Set(
-      (scriptInventory?.resources ?? [])
-        .filter((r) => r.kind === 'script')
-        .map((r) => r.url),
-    ),
-  ];
+  let scriptUrls: string[] = [];
+  try {
+    scriptUrls = collectFetchableScriptUrls();
+  } catch {
+    warnings.push('Script URL collection failed; the recipe pass searched nothing.');
+  }
   let recipeReport: Evidence['recipeReport'] = null;
   try {
     const childIds: string[] = [];

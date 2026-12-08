@@ -116,11 +116,23 @@ const RULES: IntentRule[] = [
   },
 ];
 
+/**
+ * Whole-word match (v0.7.0): substring matching let "api" fire inside
+ * "rapid", "work" inside "network" and "look" inside "lookup", so
+ * notes landed in the wrong profile. Keywords now match on word
+ * boundaries; the stem forms (works, building, styled) are allowed by
+ * an optional plain suffix.
+ */
+function keywordPattern(keyword: string): RegExp {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z0-9])${escaped}(s|es|ed|ing|er|ers)?($|[^a-z0-9])`);
+}
+
 export function classifyIntent(note: string): IntentProfile {
   const text = note.trim().toLowerCase();
   if (text === '') return 'DEFAULT';
   for (const rule of RULES) {
-    if (rule.keywords.some((keyword) => text.includes(keyword))) {
+    if (rule.keywords.some((keyword) => keywordPattern(keyword).test(text))) {
       return rule.profile;
     }
   }

@@ -248,3 +248,12 @@ describe('link target scrubbing (v0.6.6)', () => {
     expect(spec).not.toContain('SECRETCLICKID');
   });
 });
+
+describe('scrubImageUrl inline sources (v0.7.0)', () => {
+  it('names data URIs instead of printing a null origin', async () => {
+    const { scrubImageUrl } = await import('../src/capture/visual-spec');
+    const out = scrubImageUrl("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E");
+    expect(out).toMatch(/^inline data URI \(image\/svg\+xml, \d+ chars\)$/);
+    expect(out).not.toContain('null');
+  });
+});

@@ -69,6 +69,14 @@ export interface SpriteFact {
 
 /** Strip a URL's query values, keep origin + path, scrub tokens. */
 export function scrubImageUrl(raw: string): string {
+  // v0.7.0: data: URIs have an opaque "null" origin, which printed as
+  // "nullimage/svg+xml,..." in the Visual Spec. Name the inline image
+  // instead of dumping (or mangling) its payload.
+  if (raw.startsWith('data:')) {
+    const mime = /^data:([^;,]+)/.exec(raw)?.[1] ?? 'unknown type';
+    return `inline data URI (${mime}, ${raw.length} chars)`;
+  }
+  if (raw.startsWith('blob:')) return 'blob: URL (created by page script)';
   try {
     const parsed = new URL(raw);
     return scrubTokenLike(`${parsed.origin}${parsed.pathname}`);
