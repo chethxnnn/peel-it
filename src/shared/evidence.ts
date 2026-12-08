@@ -105,6 +105,35 @@ export interface StyleSummary {
   radii: string[];
   /** Distinct non-empty box-shadow values seen (capped). */
   shadows: string[];
+  /** v0.9.0: gradient backgrounds, colours in hex (absent on old jobs). */
+  gradients?: string[];
+}
+
+/**
+ * Section 2.4b (v0.9.0) - the design detail a faithful rebuild needs
+ * beyond tokens: layout rules, typography, interaction states,
+ * pseudo-elements, CSS variables and font sources. Plain text lines,
+ * already capped and scrubbed.
+ */
+export interface DesignDetail {
+  /** One line per container: display, flex/grid, gap, box model. */
+  layout: string[];
+  /** Distinct text styles with the elements that use them. */
+  typography: string[];
+  /** :hover / :focus / :active ... rules that target the region. */
+  states: string[];
+  transitions: string[];
+  /** @keyframes used by animated elements in the region. */
+  keyframes: string[];
+  pseudoElements: string[];
+  /** var(--x) used by the region, with resolved values. */
+  variables: string[];
+  /** Custom properties declared on :root / html (the site's tokens). */
+  rootVariables: string[];
+  fontFaces: string[];
+  stylesheetNote: string;
+  /** Shadow roots / same-origin frames entered by the capture walk. */
+  composedNote?: string;
 }
 
 /** Section 2.5 - scripts and stylesheets the page loaded. */
@@ -137,6 +166,10 @@ export interface NetworkSummary {
   totalRequestsSeen: number;
   /** Non-page origins, plus the page origin when /api/ paths appear. */
   apiOrigins: string[];
+  /** v0.9.0 (gap 8): origins of fetch/XHR/beacon calls - real data endpoints. */
+  dataOrigins?: string[];
+  /** v0.9.0 (gap 8): origins that only served static assets (CDNs, fonts, images). */
+  assetOrigins?: string[];
   /** Honest scope note, carried into the MD so nobody over-reads this. */
   note: string;
 }
@@ -201,6 +234,8 @@ export interface Evidence {
   visualSpec: string;
   domDigest: DomDigest;
   styleSummary: StyleSummary;
+  /** v0.9.0: section 2.4b. Absent on captures made before v0.9.0. */
+  designDetail?: DesignDetail | null;
   scriptInventory: ScriptInventory;
   networkSummary: NetworkSummary;
   storageHints: StorageHints;

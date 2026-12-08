@@ -90,6 +90,25 @@ export function collectScriptInventory(): ScriptInventory {
  *      so script resources from resource timing are added after the
  *      tag-declared ones.
  */
+/**
+ * v0.9.0 (gap 7): inline script text for the recipe pass. Frameworks
+ * bootstrapped inline (Next.js __NEXT_DATA__, Nuxt, Remix context,
+ * analytics snippets) were fingerprinted but never searched. JSON data
+ * islands are kept too: their keys name the data model. Capped.
+ */
+export function collectInlineScripts(maxTotal = 1_500_000): string[] {
+  const out: string[] = [];
+  let total = 0;
+  for (const script of document.querySelectorAll('script:not([src])')) {
+    const text = script.textContent ?? '';
+    if (text.trim() === '') continue;
+    if (total + text.length > maxTotal) break;
+    total += text.length;
+    out.push(text);
+  }
+  return out;
+}
+
 export function collectFetchableScriptUrls(limit = 30): string[] {
   const urls: string[] = [];
   const seen = new Set<string>();
@@ -121,6 +140,24 @@ export function collectNetworkSummary(): NetworkSummary {
   ) as PerformanceResourceTiming[];
   const entries: NetworkSummary['entries'] = [];
   const apiOrigins = new Set<string>();
+  const dataOrigins = new Set<string>();
+  const assetOrigins = new Set<string>();
+  // Gap 8: data endpoints vs static hosts, from the WHOLE page
+  // lifetime (not only the listed entries).
+  for (const timing of all) {
+    let origin: string;
+    try {
+      origin = new URL(timing.name).origin;
+    } catch {
+      continue;
+    }
+    if (['fetch', 'xmlhttprequest', 'beacon'].includes(timing.initiatorType)) {
+      dataOrigins.add(origin);
+    } else {
+      assetOrigins.add(origin);
+    }
+  }
+  for (const o of dataOrigins) assetOrigins.delete(o);
 
   for (const timing of all.slice(-MAX_NETWORK_ENTRIES)) {
     let url: URL;
@@ -148,6 +185,8 @@ export function collectNetworkSummary(): NetworkSummary {
     entries,
     totalRequestsSeen: all.length,
     apiOrigins: [...apiOrigins].sort(),
+    dataOrigins: [...dataOrigins].sort(),
+    assetOrigins: [...assetOrigins].sort(),
     note: 'Approximation from Performance resource timing (page lifetime, latest 150 entries): request methods, status codes, headers and WebSocket handshakes are not visible here. This is not a HAR.',
   };
 }

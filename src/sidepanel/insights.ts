@@ -48,7 +48,10 @@ export interface Insights {
 export function parseColor(css: string): { hex: string; alphaPct: number | null } | null {
   const match = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(css.trim());
   if (match === null) {
-    if (/^#[0-9a-f]{6}$/i.test(css.trim())) return { hex: css.trim().toUpperCase(), alphaPct: null };
+    const hexForm = /^(#[0-9a-f]{6})(?: at (\d+)% opacity)?$/i.exec(css.trim());
+    if (hexForm !== null && hexForm[1] !== undefined) {
+      return { hex: hexForm[1].toUpperCase(), alphaPct: hexForm[2] !== undefined ? Number(hexForm[2]) : null };
+    }
     return null;
   }
   const hex =

@@ -16,6 +16,7 @@ import {
   isDeepStartMessage,
   isDeepStopMessage,
   isDeepTokenRequestMessage,
+  isFetchCssMessage,
   isJobFailedMessage,
   isJobStartedMessage,
   isRunRecipesMessage,
@@ -43,6 +44,14 @@ import {
 } from '../deep/shape';
 import { scrubTokenLike } from '../capture/redact';
 import { summarizeInteractions, type RawInteractionLog } from '../deep/interactions';
+import {
+  activeNetSession,
+  recordFromPage,
+  setNetExporter,
+  startNetSession,
+  stopNetSession,
+} from '../netmode/recorder';
+import type { NetInteraction, NetOptions, NetSessionMeta, NetUiChange } from '../netmode/types';
 
 /**
  * Peel It background service worker.
@@ -129,6 +138,68 @@ chrome.commands.onCommand.addListener((command) => {
   if (command === 'activate-peel') {
     void toggleOverlayOnActiveTab();
   }
+  if (command === 'activate-network') {
+    void openNetworkOnActiveTab();
+  }
+});
+
+// -- Network mode (v0.9.0) ----------------------------------------------
+
+async function activeTab(): Promise<chrome.tabs.Tab | undefined> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  return tab;
+}
+
+async function openNetworkOnActiveTab(): Promise<{ ok: boolean; error: string | null }> {
+  const tab = await activeTab();
+  if (tab?.id === undefined) return { ok: false, error: 'No active tab.' };
+  if (activeNetSession(tab.id) !== null) return { ok: true, error: null };
+  try {
+    await chrome.tabs.sendMessage(tab.id, { type: 'peel:net-prompt' });
+    return { ok: true, error: null };
+  } catch {
+    return { ok: false, error: 'Peel It cannot run on this page (browser pages, the Web Store and PDFs are off limits). Reload the tab if it was open before Peel It was installed.' };
+  }
+}
+
+const OFFSCREEN_URL = 'src/offscreen/offscreen.html';
+let offscreenCreating: Promise<void> | null = null;
+
+async function ensureOffscreen(): Promise<void> {
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
+  });
+  if (contexts.length > 0) return;
+  offscreenCreating ??= chrome.offscreen
+    .createDocument({
+      url: OFFSCREEN_URL,
+      reasons: [chrome.offscreen.Reason.BLOBS],
+      justification: 'Build the Network mode markdown file as a Blob so it can be downloaded at any size.',
+    })
+    .finally(() => {
+      offscreenCreating = null;
+    });
+  await offscreenCreating;
+}
+
+setNetExporter(async (meta: NetSessionMeta) => {
+  await ensureOffscreen();
+  const res = (await chrome.runtime.sendMessage({ target: 'offscreen', type: 'peel:net-export', meta })) as
+    | { ok: boolean; url?: string; fileName?: string; bytes?: number; error?: string }
+    | undefined;
+  if (!res?.ok || !res.url || !res.fileName) throw new Error(res?.error ?? 'export failed');
+  await chrome.downloads.download({ url: res.url, filename: res.fileName, saveAs: false });
+  return { fileName: res.fileName, bytes: res.bytes ?? 0 };
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'peel-net') return;
+  const tabId = port.sender?.tab?.id;
+  if (tabId === undefined) return;
+  port.onMessage.addListener((msg: unknown) => {
+    const m = msg as { type?: string; interactions?: NetInteraction[]; ui?: NetUiChange[] };
+    if (m.type === 'batch') void recordFromPage(tabId, { interactions: m.interactions ?? [], ui: m.ui ?? [] });
+  });
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
@@ -221,10 +292,32 @@ function recipesWithComponent(tokens: string[]) {
   return [...RECIPES, ...componentRecipes(tokens)];
 }
 
+async function handleFetchCss(urls: string[]): Promise<{ ok: boolean; sheets: { url: string; text: string }[] }> {
+  const sheets: { url: string; text: string }[] = [];
+  let total = 0;
+  await Promise.all(
+    urls.slice(0, 10).map(async (url) => {
+      if (!/^https?:/.test(url)) return;
+      try {
+        const res = await fetch(url, { credentials: 'omit' });
+        if (!res.ok) return;
+        const text = await res.text();
+        if (total + text.length > 4_000_000) return;
+        total += text.length;
+        sheets.push({ url, text });
+      } catch {
+        // unreachable sheet: reported as unreadable by the caller
+      }
+    }),
+  );
+  return { ok: true, sheets };
+}
+
 async function handleRunRecipes(
   scriptUrls: string[],
   pageOrigin: string,
   tokens: string[] = [],
+  inlineScripts: string[] = [],
 ): Promise<RunRecipesResponse> {
   try {
     const unique = [...new Set(scriptUrls)].slice(0, MAX_FETCH_FILES);
@@ -253,6 +346,13 @@ async function handleRunRecipes(
       corpus.push({ name, text: result.text });
       filesFetched.push({ url: scrubTokenLike(stripQuery(url)), file: name, bytes: result.text.length });
     }
+    // v0.9.0 (gap 7): inline scripts join the corpus under stable names.
+    inlineScripts.forEach((text, i) => {
+      if (totalChars + text.length > MAX_TOTAL_CHARS) return;
+      totalChars += text.length;
+      corpus.push({ name: `inline-script-${i + 1}`, text });
+      filesFetched.push({ url: `(inline <script> #${i + 1} in the page)`, file: `inline-script-${i + 1}`, bytes: text.length });
+    });
 
     const report: RecipeReport = {
       results: runRecipes(corpus, [...recipesWithComponent(tokens)]),
@@ -829,9 +929,49 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (isRunRecipesMessage(message)) {
-    void handleRunRecipes(message.scriptUrls, message.pageOrigin, message.componentTokens ?? []).then(
-      sendResponse,
-    );
+    void handleRunRecipes(
+      message.scriptUrls,
+      message.pageOrigin,
+      message.componentTokens ?? [],
+      message.inlineScripts ?? [],
+    ).then(sendResponse);
+    return true;
+  }
+  const netType = (message as { type?: unknown; target?: unknown } | null)?.type;
+  if ((message as { target?: unknown } | null)?.target === 'offscreen') return false;
+  if (netType === 'peel:net-open') {
+    void openNetworkOnActiveTab().then(sendResponse);
+    return true;
+  }
+  if (netType === 'peel:net-state') {
+    sendResponse({ meta: sender.tab?.id !== undefined ? activeNetSession(sender.tab.id) : null });
+    return false;
+  }
+  if (netType === 'peel:net-start') {
+    const m = message as { options: NetOptions; title?: string };
+    const tab = sender.tab;
+    if (tab?.id === undefined) {
+      sendResponse({ ok: false, error: 'No tab.' });
+      return false;
+    }
+    void startNetSession(tab.id, m.options, { url: tab.url ?? '', title: m.title ?? tab.title ?? '' }).then((r) => {
+      sendResponse(r);
+      if (r.ok) void openPanel(tab.id);
+    });
+    return true;
+  }
+  if (netType === 'peel:net-stop') {
+    const m = message as { tabId?: number };
+    const run = async (): Promise<void> => {
+      const tabId = m.tabId ?? sender.tab?.id ?? (await activeTab())?.id;
+      if (tabId !== undefined) await stopNetSession(tabId, 'stopped');
+      sendResponse({ ok: true });
+    };
+    void run();
+    return true;
+  }
+  if (isFetchCssMessage(message)) {
+    void handleFetchCss(message.urls).then(sendResponse);
     return true;
   }
   if (isJobStartedMessage(message)) {

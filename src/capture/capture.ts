@@ -23,7 +23,9 @@ import { componentTokens } from '../deep/shape';
 import { buildDomDigest } from './dom-digest';
 import { classifyIntent } from './intent';
 import { measureSelection } from './measure';
+import { collectDesignDetail } from './design-detail';
 import {
+  collectInlineScripts,
   collectFetchableScriptUrls,
   collectNetworkSummary,
   collectScriptInventory,
@@ -112,22 +114,106 @@ async function cropToSelection(
     image.onerror = () => reject(new Error('Screenshot image failed to decode.'));
     image.src = fullDataUrl;
   });
+  // v0.9.0: scale from the real screenshot size, not devicePixelRatio
+  // alone - page zoom and emulated viewports make the two disagree,
+  // and the crop then landed off-target.
+  const scale = image.naturalWidth > 0 ? image.naturalWidth / window.innerWidth : dpr;
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(rect.width * dpr));
-  canvas.height = Math.max(1, Math.round(rect.height * dpr));
+  canvas.width = Math.max(1, Math.round(rect.width * scale));
+  canvas.height = Math.max(1, Math.round(rect.height * scale));
   const context = canvas.getContext('2d');
   if (context === null) throw new Error('Canvas 2d context unavailable.');
   context.drawImage(
     image,
-    rect.x * dpr,
-    rect.y * dpr,
-    rect.width * dpr,
-    rect.height * dpr,
+    rect.x * scale,
+    rect.y * scale,
+    rect.width * scale,
+    rect.height * scale,
     0,
     0,
     canvas.width,
     canvas.height,
   );
+  return canvas.toDataURL('image/png');
+}
+
+function nextFrames(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
+function decodeImage(dataUrl: string): Promise<HTMLImageElement> {
+  const image = new Image();
+  return new Promise((resolve, reject) => {
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Screenshot image failed to decode.'));
+    image.src = dataUrl;
+  });
+}
+
+/**
+ * v0.9.0 (gap 5): a selection taller than the viewport (or partly
+ * scrolled out of it) is photographed in viewport-sized slices while
+ * the page scrolls, and the slices are stitched onto one canvas. The
+ * first slice reuses the shot already taken; captureVisibleTab is
+ * rate-limited to about two calls a second, hence the pause.
+ */
+async function captureStitched(rect: Rect, dpr: number, firstShot: string): Promise<string> {
+  const startX = window.scrollX;
+  const startY = window.scrollY;
+  const pageTop = rect.y + startY;
+  const vh = window.innerHeight;
+  const height = Math.max(1, Math.round(rect.height));
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (ctx === null) throw new Error('Canvas 2d context unavailable.');
+  let scale = 0;
+  let covered = 0;
+  let shot: string | null = null;
+  let guard = 0;
+  try {
+    // If the top of the selection is already in view, use the first
+    // shot as slice one.
+    if (rect.y >= 0) shot = firstShot;
+    while (covered < height && guard++ < 40) {
+      if (shot === null) {
+        window.scrollTo({ left: startX, top: pageTop + covered, behavior: 'instant' as ScrollBehavior });
+        await nextFrames();
+        await new Promise((r) => setTimeout(r, 620));
+        const res = (await chrome.runtime.sendMessage({ type: 'peel:capture-screenshot' })) as
+          | CaptureScreenshotResponse
+          | undefined;
+        if (!res?.ok || res.dataUrl === null) throw new Error(res?.error ?? 'Screenshot failed.');
+        shot = res.dataUrl;
+      }
+      const image = await decodeImage(shot);
+      shot = null;
+      if (scale === 0) {
+        scale = image.naturalWidth > 0 ? image.naturalWidth / window.innerWidth : dpr;
+        canvas.width = Math.max(1, Math.round(rect.width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+      }
+      const viewTop = pageTop - window.scrollY;
+      const sliceY = viewTop + covered;
+      const avail = Math.min(vh - sliceY, height - covered);
+      if (avail <= 0 || sliceY < -1) break;
+      ctx.drawImage(
+        image,
+        rect.x * scale,
+        sliceY * scale,
+        rect.width * scale,
+        avail * scale,
+        0,
+        covered * scale,
+        rect.width * scale,
+        avail * scale,
+      );
+      covered += avail;
+    }
+  } finally {
+    window.scrollTo({ left: startX, top: startY, behavior: 'instant' as ScrollBehavior });
+  }
   return canvas.toDataURL('image/png');
 }
 
@@ -191,6 +277,29 @@ export async function runCapture(
       : '';
   const styleSummary = summarizeStyles(measured?.elements ?? []);
 
+  // v0.9.0: design detail (layout rules, states, pseudo-elements,
+  // variables, font sources) over the same measured nodes.
+  let designDetail: Evidence['designDetail'] = null;
+  if (measured !== null) {
+    try {
+      designDetail = await collectDesignDetail(measured.nodes, async (urls) => {
+        const res = (await chrome.runtime.sendMessage({ type: 'peel:fetch-css', urls })) as
+          | { ok: boolean; sheets: { url: string; text: string }[] }
+          | undefined;
+        return res?.sheets ?? [];
+      });
+      const w = measured.walk;
+      if (w.shadowRoots > 0 || w.frames > 0 || w.blockedFrames > 0) {
+        designDetail.composedNote =
+          `Captured through ${w.shadowRoots} open shadow root${w.shadowRoots === 1 ? '' : 's'} and ${w.frames} same-origin frame${w.frames === 1 ? '' : 's'}` +
+          (w.blockedFrames > 0 ? `; ${w.blockedFrames} cross-origin frame${w.blockedFrames === 1 ? '' : 's'} could not be read (browser security boundary)` : '') +
+          '.';
+      }
+    } catch {
+      warnings.push('Design-detail pass failed; layout rules and states are missing.');
+    }
+  }
+
   // C5 + C6 + C7: page-level collectors.
   let scriptInventory: ReturnType<typeof collectScriptInventory> | null = null;
   try {
@@ -224,11 +333,19 @@ export async function runCapture(
       if (!shot.ok || shot.dataUrl === null) {
         throw new Error(shot.error ?? 'Screenshot failed.');
       }
-      screenshotDataUrl = await cropToSelection(
-        shot.dataUrl,
-        rect,
-        window.devicePixelRatio,
-      );
+      const tall = rect.y < 0 || rect.y + rect.height > window.innerHeight + 1;
+      if (tall) {
+        screenshotDataUrl = await captureStitched(rect, window.devicePixelRatio, shot.dataUrl);
+        warnings.push(
+          `Tall selection (${Math.round(rect.height)} px): the screenshot was stitched from scrolled frames; sticky headers may repeat in it.`,
+        );
+      } else {
+        screenshotDataUrl = await cropToSelection(
+          shot.dataUrl,
+          rect,
+          window.devicePixelRatio,
+        );
+      }
     } finally {
       hooks.restoreAfterScreenshot();
     }
@@ -284,6 +401,13 @@ export async function runCapture(
         type: 'peel:run-recipes',
         scriptUrls,
         pageOrigin: window.location.origin,
+        inlineScripts: (() => {
+          try {
+            return collectInlineScripts();
+          } catch {
+            return [];
+          }
+        })(),
         componentTokens: componentTokens({
           rootId: digest?.root?.id ?? null,
           rootClasses: digest?.root?.classes ?? [],
@@ -321,6 +445,7 @@ export async function runCapture(
       relatedCount: 0,
     },
     styleSummary,
+    designDetail,
     scriptInventory: scriptInventory ?? {
       resources: [],
       inlineScriptCount: 0,

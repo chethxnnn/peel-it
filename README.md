@@ -11,7 +11,7 @@ install and run REA for a deep investigation; plain chat tools (including
 mobile) follow the REA method embedded in the file over the captured
 evidence. Free, open-source, local: no backend, no API key, no account.
 
-> **Status: v0.8.0 - redesigned lens and side panel (inspector-style token cards, Inter, spring motion) on top of the v0.7.0 audit fixes.** Click an
+> **Status: v0.9.0 - Network mode, plus the eleven extraction gaps closed (layout rules, states, pseudo-elements, shadow DOM, tall selections, tokens, inline scripts, data vs asset hosts, hex colours and gradients, region context, compact MD).** Click an
 > element to pick exactly that component (ArrowUp climbs to its
 > parent, ArrowDown returns or descends), or drag for a region as
 > before; press **Peel it** and Peel It captures the evidence and
@@ -256,6 +256,29 @@ chipped "Partial" when anything degraded.
   assignments (`"api_key": "..."`) in response bodies, not only
   JS-style ones.
 
+## Network mode (v0.9.0)
+
+Press **Network** in the side panel (or Alt + Shift + L). A card asks for an
+optional filter (`api graphql -analytics /regex/ method:POST type:xhr status:4xx`),
+the scope (every request, or API calls only), whether to reload first, and
+whether to keep cookie and auth header values (off by default: names kept,
+values withheld). While it records, a scanning layer runs over the page and
+a pill shows the live count; use the site normally, then press Stop.
+
+Recording uses the Chrome DevTools Protocol (`debugger` permission), the same
+source as the DevTools Network tab, so Chrome shows its "started debugging"
+bar. Every matching request is kept with request and response headers, the
+payload, the complete response body (text bodies are never truncated),
+timing phases, initiator stack, redirects, WebSocket frames and server-sent
+events. Clicks, typing, submits and the page regions whose content changed
+are recorded too, so the file says which action caused each call and where
+its data appears on screen (matched by content, not just timing).
+
+Data is kept in IndexedDB; an offscreen page builds the markdown as a Blob,
+so the download works at any size. Recordings survive reloads and in-tab
+navigation, and end cleanly if the tab closes or the debugging bar is
+cancelled.
+
 ## What this build does NOT do (honest list)
 
 - **The network summary is an approximation, not a HAR.** It comes
@@ -276,7 +299,7 @@ chipped "Partial" when anything degraded.
 
 ```sh
 npm run dev     # Vite watch build (reload the extension to pick up changes)
-npm test        # Vitest - pure-module unit tests (173 tests)
+npm test        # Vitest - pure-module unit tests (191 tests)
 npm run build   # typecheck (tsc --noEmit, strict) + production build
 ```
 

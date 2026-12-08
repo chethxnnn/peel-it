@@ -27,6 +27,8 @@ export interface CaptureParts {
   visualSpec: string;
   domDigest: DomDigest;
   styleSummary: StyleSummary;
+  /** v0.9.0: optional design detail (section 2.4b). */
+  designDetail?: Evidence['designDetail'];
   scriptInventory: ScriptInventory;
   networkSummary: NetworkSummary;
   storageHints: StorageHints;
@@ -45,6 +47,7 @@ export function assembleEvidence(parts: CaptureParts): Evidence {
     visualSpec: parts.visualSpec,
     domDigest: parts.domDigest,
     styleSummary: parts.styleSummary,
+    ...(parts.designDetail != null ? { designDetail: parts.designDetail } : {}),
     scriptInventory: parts.scriptInventory,
     networkSummary: parts.networkSummary,
     storageHints: parts.storageHints,

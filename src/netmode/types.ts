@@ -1,0 +1,151 @@
+/**
+ * Network mode (v0.9.0): types shared by the service-worker recorder,
+ * the on-page scanner, the offscreen exporter and the side panel.
+ *
+ * A Network session records every request the tab makes (through the
+ * Chrome DevTools Protocol, the same source as the DevTools Network
+ * tab) together with what the user did on the page and how the page's
+ * UI changed, so each call can be tied to the interaction that caused
+ * it and the part of the screen that displays its data.
+ */
+
+export type NetScope = 'all' | 'api';
+
+export interface NetOptions {
+  /** The filter exactly as typed ('' = record everything). */
+  filter: string;
+  scope: NetScope;
+  /** Reload first so page-load requests are recorded too. */
+  reload: boolean;
+  /** Keep cookie / authorization header values (off: masked). */
+  includeSecrets: boolean;
+}
+
+export type NetStatus = 'recording' | 'stopping' | 'done' | 'failed';
+
+/** Small record for the panel list (chrome.storage.session). */
+export interface NetSessionMeta {
+  kind: 'net';
+  id: string;
+  tabId: number;
+  status: NetStatus;
+  startedAt: string;
+  endedAt: string | null;
+  pageUrl: string;
+  title: string;
+  options: NetOptions;
+  counts: { calls: number; ignored: number; bytes: number; interactions: number; uiChanges: number };
+  /** Last few calls for the live ticker: "GET 200 /api/x". */
+  recent: string[];
+  mdFileName: string | null;
+  mdBytes: number | null;
+  error: string | null;
+}
+
+export interface NetInitiator {
+  type: string;
+  url: string | null;
+  line: number | null;
+  /** Top call frames "fn (file:line:col)". */
+  stack: string[];
+}
+
+export interface NetWsFrame {
+  /** Epoch ms. */
+  t: number;
+  dir: 'sent' | 'received';
+  opcode: number;
+  data: string;
+}
+
+export interface NetSseEvent {
+  t: number;
+  event: string;
+  id: string;
+  data: string;
+}
+
+/** One request, as complete as the DevTools Network tab shows it. */
+export interface NetCall {
+  sessionId: string;
+  requestId: string;
+  /** Order of first sight in the session, from 1. */
+  seq: number;
+  url: string;
+  method: string;
+  /** CDP resource type: Document, XHR, Fetch, Script, Stylesheet, Image, WebSocket, EventSource, Ping ... */
+  type: string;
+  /** Epoch ms when the request started / finished. */
+  startedAt: number;
+  endedAt: number | null;
+  status: number | null;
+  statusText: string;
+  protocol: string | null;
+  remoteAddress: string | null;
+  mimeType: string | null;
+  requestHeaders: [string, string][];
+  responseHeaders: [string, string][];
+  requestBody: string | null;
+  responseBody: string | null;
+  /** True when responseBody holds base64 (binary). */
+  responseBase64: boolean;
+  /** Why a body is missing or not inlined, in plain words. */
+  responseNote: string | null;
+  encodedBytes: number | null;
+  decodedBytes: number | null;
+  cache: string | null;
+  /** CDP ResourceTiming phases, ms relative to requestTime. */
+  timing: Record<string, number> | null;
+  /** Total time and content download, ms. */
+  durationMs: number | null;
+  initiator: NetInitiator | null;
+  redirects: { url: string; status: number; location: string }[];
+  failed: string | null;
+  /** The document URL the request belonged to. */
+  pageUrl: string;
+  wsFrames?: NetWsFrame[];
+  sse?: NetSseEvent[];
+}
+
+export interface NetTarget {
+  label: string;
+  selector: string;
+  role: string | null;
+  text: string;
+  rect: { x: number; y: number; width: number; height: number };
+  /** Scrubbed outerHTML excerpt. */
+  html: string;
+}
+
+export interface NetInteraction {
+  sessionId: string;
+  t: number;
+  kind: 'click' | 'input' | 'change' | 'submit' | 'key' | 'navigate';
+  target: NetTarget | null;
+  /** Typed value for inputs (withheld for passwords and card fields). */
+  value: string | null;
+  /** Key name for key events. */
+  key: string | null;
+  pageUrl: string;
+}
+
+/** A part of the page whose content changed (batched mutations). */
+export interface NetUiChange {
+  sessionId: string;
+  t: number;
+  label: string;
+  selector: string;
+  /** Visible text of the changed region (capped). */
+  text: string;
+  /** Scrubbed outerHTML excerpt of the changed region. */
+  html: string;
+  pageUrl: string;
+}
+
+export const NET_INDEX_KEY = 'peel:net:index';
+export function netMetaKey(id: string): string {
+  return `peel:net:${id}`;
+}
+export function netActiveKey(tabId: number): string {
+  return `peel:net-active:${tabId}`;
+}

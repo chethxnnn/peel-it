@@ -63,3 +63,19 @@ export function formatSizeLabel(rect: Rect): string {
   const h = Math.round(rect.height);
   return `${w} × ${h} px`;
 }
+
+/** Tallest selection Peel It captures (stitched screenshot), in CSS px. */
+export const MAX_SELECTION_HEIGHT_PX = 12000;
+
+/**
+ * v0.9.0 (gap 5): selections may be taller than the viewport (the page
+ * scrolls while selecting, and a picked element keeps its full height).
+ * Only the horizontal axis is clamped to the viewport; the height is
+ * capped at MAX_SELECTION_HEIGHT_PX.
+ */
+export function clampRectHorizontally(rect: Rect, viewportWidth: number): Rect {
+  const width = Math.min(Math.max(rect.width, 0), Math.max(viewportWidth, 0));
+  const x = Math.min(Math.max(rect.x, 0), Math.max(viewportWidth - width, 0));
+  const height = Math.min(Math.max(rect.height, 0), MAX_SELECTION_HEIGHT_PX);
+  return { x, y: rect.y, width, height };
+}

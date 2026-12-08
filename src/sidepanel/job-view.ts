@@ -273,7 +273,10 @@ function jobPhases(job: CaptureJob): PhaseRow[] {
 
 function jobToEntry(job: CaptureJob): EntryView {
   const evidence = job.evidence;
-  const partial = evidence.warnings.length > 0 || job.markdown === null;
+  // A stitched screenshot is a note about how the image was made, not
+  // missing evidence, so it does not make a capture partial.
+  const realWarnings = evidence.warnings.filter((w) => !w.startsWith('Tall selection ('));
+  const partial = realWarnings.length > 0 || job.markdown === null;
   return {
     id: job.id,
     state: partial ? 'partial' : 'ready',

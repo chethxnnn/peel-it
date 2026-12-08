@@ -19,6 +19,13 @@
         "default": "Alt+L",
         "mac": "Alt+L"
       }
+    },
+    "activate-network": {
+      "description": "Start Peel It Network mode on this tab",
+      "suggested_key": {
+        "default": "Alt+Shift+L",
+        "mac": "Alt+Shift+L"
+      }
     }
   },
   "content_scripts": [
@@ -70,10 +77,12 @@
     "sidePanel",
     "contextMenus",
     "downloads",
-    "webRequest"
+    "webRequest",
+    "debugger",
+    "offscreen"
   ],
   "side_panel": {
     "default_path": "src/sidepanel/index.html"
   },
-  "version": "0.8.0"
-}
+  "version": "0.9.0"
+}

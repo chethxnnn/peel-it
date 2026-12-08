@@ -39,6 +39,28 @@ export interface RunRecipesMessage {
    * compatibility with older content scripts.
    */
   componentTokens?: string[];
+  /** v0.9.0 (gap 7): inline script bodies, searched like bundles. */
+  inlineScripts?: string[];
+}
+
+/** v0.9.0: content -> worker, fetch cross-origin stylesheets the page
+ * cannot read (CORS), so states and tokens are captured from them. */
+export interface FetchCssMessage {
+  type: 'peel:fetch-css';
+  urls: string[];
+}
+
+export interface FetchCssResponse {
+  ok: boolean;
+  sheets: { url: string; text: string }[];
+}
+
+export function isFetchCssMessage(value: unknown): value is FetchCssMessage {
+  return (
+    hasType(value, 'peel:fetch-css') &&
+    Array.isArray((value as FetchCssMessage).urls) &&
+    (value as FetchCssMessage).urls.every((u) => typeof u === 'string')
+  );
 }
 
 export type RunRecipesResponse =
@@ -177,7 +199,9 @@ export function isRunRecipesMessage(
     typeof msg.pageOrigin === 'string' &&
     (msg.componentTokens === undefined ||
       (Array.isArray(msg.componentTokens) &&
-        msg.componentTokens.every((t) => typeof t === 'string')))
+        msg.componentTokens.every((t) => typeof t === 'string'))) &&
+    (msg.inlineScripts === undefined ||
+      (Array.isArray(msg.inlineScripts) && msg.inlineScripts.every((t) => typeof t === 'string')))
   );
 }
 

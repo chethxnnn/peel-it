@@ -1,7 +1,7 @@
 import tokensCss from '../design/tokens.css?inline';
 import { runCapture } from '../capture/capture';
 import {
-  clampRectToViewport,
+  clampRectHorizontally,
   formatSizeLabel,
   normalizeRect,
   type Point,
@@ -163,8 +163,11 @@ export class PeelOverlay {
     this.stage.addEventListener('pointerdown', this.handlePointerDown);
     this.stage.addEventListener('pointermove', this.handlePointerMove);
     this.stage.addEventListener('pointerup', this.handlePointerUp);
-    // The page must not scroll or react underneath the overlay.
-    this.stage.addEventListener('wheel', prevent, { passive: false });
+    // v0.9.0 (gap 5): the page scrolls while picking or dragging, so
+    // tall components can be selected; once a selection is locked the
+    // page holds still underneath the card.
+    this.stage.addEventListener('wheel', this.handleWheel, { passive: false });
+    window.addEventListener('scroll', this.handleScroll, true);
     this.stage.addEventListener('contextmenu', prevent);
     window.addEventListener('keydown', this.handleKeyDown, true);
     window.addEventListener('resize', this.handleResize);
@@ -180,6 +183,7 @@ export class PeelOverlay {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('keydown', this.handleKeyDown, true);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('scroll', this.handleScroll, true);
     this.host.remove();
     this.onDismiss?.();
   }
@@ -216,6 +220,20 @@ export class PeelOverlay {
       this.lockPick();
     }
   };
+
+  private handleWheel = (event: WheelEvent): void => {
+    if (this.state === 'selected') event.preventDefault();
+  };
+
+  private handleScroll = (): void => {
+    if (this.state === 'picking' || this.state === 'dragging') this.scheduleRender();
+  };
+
+  /** Drag origin in viewport coordinates at the current scroll. */
+  private originInViewport(): Point | null {
+    if (!this.dragOrigin) return null;
+    return { x: this.dragOrigin.x - window.scrollX, y: this.dragOrigin.y - window.scrollY };
+  }
 
   private handleResize = (): void => {
     // A selection made against a different viewport is meaningless.
@@ -258,7 +276,8 @@ export class PeelOverlay {
       if (travelled > MIN_SELECTION_PX) {
         this.state = 'dragging';
         this.stage.classList.remove('is-picking');
-        this.dragOrigin = this.downPoint;
+        // Page coordinates, so the page can scroll mid-drag.
+        this.dragOrigin = { x: this.downPoint.x + window.scrollX, y: this.downPoint.y + window.scrollY };
         this.dragCurrent = point;
         this.downPoint = null;
         this.pickStack = [];
@@ -284,13 +303,13 @@ export class PeelOverlay {
       return;
     }
     if (this.state !== 'dragging' || !this.dragOrigin) return;
-    const rect = clampRectToViewport(
-      normalizeRect(this.dragOrigin, {
+    const origin = this.originInViewport() ?? this.dragOrigin;
+    const rect = clampRectHorizontally(
+      normalizeRect(origin, {
         x: event.clientX,
         y: event.clientY,
       }),
       window.innerWidth,
-      window.innerHeight,
     );
     this.dragOrigin = null;
     this.dragCurrent = null;
@@ -341,7 +360,9 @@ export class PeelOverlay {
     if (target === null || this.state !== 'picking') return;
     const domRect = target.getBoundingClientRect();
     if (domRect.width === 0 || domRect.height === 0) return;
-    const rect = clampRectToViewport(
+    // A picked element keeps its full height (gap 5): taller than the
+    // viewport is captured in full with a stitched screenshot.
+    const rect = clampRectHorizontally(
       {
         x: domRect.x,
         y: domRect.y,
@@ -349,7 +370,6 @@ export class PeelOverlay {
         height: domRect.height,
       },
       window.innerWidth,
-      window.innerHeight,
     );
     this.pickedElement = target;
     this.selection = rect;
@@ -432,10 +452,9 @@ export class PeelOverlay {
     }
     const rect =
       this.state === 'dragging' && this.dragOrigin && this.dragCurrent
-        ? clampRectToViewport(
-            normalizeRect(this.dragOrigin, this.dragCurrent),
+        ? clampRectHorizontally(
+            normalizeRect(this.originInViewport() ?? this.dragOrigin, this.dragCurrent),
             window.innerWidth,
-            window.innerHeight,
           )
         : this.selection;
     if (!rect) return;

@@ -1,3 +1,4 @@
+import { composedChildren, composedContains, composedParent, deepElements, deepRect } from './deep-dom';
 import { scrubTokenLike } from './redact';
 import type { Rect } from '../content/geometry';
 import type { DomDigest, DomDigestNode } from '../shared/evidence';
@@ -96,9 +97,17 @@ function isDormant(el: Element, text: string): boolean {
 function serialize(el: Element, depth: number): DomDigestNode {
   const children: DomDigestNode[] = [];
   let truncatedChildren = 0;
+  const shadowNote =
+    (el as HTMLElement).shadowRoot != null
+      ? 'shadow-root'
+      : el.tagName === 'IFRAME'
+        ? frameNote(el)
+        : null;
   if (depth < MAX_DEPTH) {
-    const visibleChildren = [...el.children].filter(
-      (child) => !SKIP_TAGS.has(child.tagName),
+    // v0.9.0 (gap 4): open shadow roots and same-origin frames are
+    // part of the component; their children are walked like any other.
+    const visibleChildren = composedChildren(el).filter(
+      (child) => !SKIP_TAGS.has(child.tagName.toUpperCase()),
     );
     truncatedChildren = Math.max(
       0,
@@ -108,16 +117,18 @@ function serialize(el: Element, depth: number): DomDigestNode {
       children.push(serialize(child, depth + 1));
     }
   } else {
-    truncatedChildren = [...el.children].filter(
-      (child) => !SKIP_TAGS.has(child.tagName),
+    truncatedChildren = composedChildren(el).filter(
+      (child) => !SKIP_TAGS.has(child.tagName.toUpperCase()),
     ).length;
   }
   const text = ownText(el);
+  const attrs = semanticAttrs(el);
+  if (shadowNote !== null) attrs['peel:contains'] = shadowNote;
   return {
     tag: el.tagName.toLowerCase(),
     id: el.id !== '' ? el.id : null,
     classes: [...el.classList].slice(0, 4),
-    attrs: semanticAttrs(el),
+    attrs,
     dormant: isDormant(el, text),
     text,
     children,
@@ -173,33 +184,51 @@ function fullyInside(rect: DOMRect, s: Rect, tolerance = 1): boolean {
  * selection. Failing that, climb from the smallest element under the
  * selection's centre while the parent still belongs to the region.
  */
+function frameNote(el: Element): string {
+  try {
+    return (el as HTMLIFrameElement).contentDocument?.body
+      ? 'same-origin iframe document'
+      : 'cross-origin iframe (not readable)';
+  } catch {
+    return 'cross-origin iframe (not readable)';
+  }
+}
+
 function lowestCommonAncestor(elements: Element[]): Element | null {
   const first = elements[0];
   if (first === undefined) return null;
-  let candidate: Element | null = first.parentElement;
+  let candidate: Element | null = composedParent(first);
   while (candidate !== null) {
     const c = candidate;
-    if (elements.every((el) => c.contains(el))) return c;
-    candidate = candidate.parentElement;
+    if (elements.every((el) => composedContains(c, el))) return c;
+    candidate = composedParent(candidate);
   }
   return null;
 }
 
 function pickRoot(selection: Rect): Element | Element[] | null {
   const contained: { el: Element; area: number }[] = [];
-  for (const el of document.querySelectorAll('body *')) {
-    if (el.id === 'peel-it-overlay-host' || SKIP_TAGS.has(el.tagName)) continue;
-    const rect = el.getBoundingClientRect();
+  const all = [...deepElements(document.body)];
+  for (const item of all) {
+    const el = item.el;
+    if (el.id === 'peel-it-overlay-host' || el.id === 'peel-it-net-host' || SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
+    const rect = deepRect(item);
     if (rect.width === 0 || rect.height === 0) continue;
     if (fullyInside(rect, selection)) {
       contained.push({ el, area: rect.width * rect.height });
     }
   }
-  const topmost = contained.filter(
-    (c) =>
-      c.el.parentElement === null ||
-      !contained.some((other) => other.el === c.el.parentElement),
-  );
+  const containedSet = new Set(contained.map((c) => c.el));
+  const topmost = contained.filter((c) => {
+    // Topmost = no contained composed ancestor (a component inside a
+    // shadow root whose host is also inside the region is not topmost).
+    let p = composedParent(c.el);
+    while (p !== null) {
+      if (containedSet.has(p)) return false;
+      p = composedParent(p);
+    }
+    return true;
+  });
   if (topmost.length === 1) return topmost[0]?.el ?? null;
   if (topmost.length > 1) {
     // v0.7.0: a region usually holds SEVERAL sibling blocks (a header
@@ -223,9 +252,10 @@ function pickRoot(selection: Rect): Element | Element[] | null {
   const centerY = selection.y + selection.height / 2;
   let best: Element | null = null;
   let bestArea = Number.POSITIVE_INFINITY;
-  for (const el of document.querySelectorAll('body *')) {
-    if (el.id === 'peel-it-overlay-host' || SKIP_TAGS.has(el.tagName)) continue;
-    const rect = el.getBoundingClientRect();
+  for (const item of all) {
+    const el = item.el;
+    if (el.id === 'peel-it-overlay-host' || el.id === 'peel-it-net-host' || SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
+    const rect = deepRect(item);
     if (
       centerX >= rect.left &&
       centerX <= rect.right &&
@@ -238,8 +268,8 @@ function pickRoot(selection: Rect): Element | Element[] | null {
     }
   }
   let root = best;
-  while (root !== null && root.parentElement !== null && root !== document.body) {
-    const parent = root.parentElement;
+  while (root !== null && composedParent(root) !== null && root !== document.body) {
+    const parent = composedParent(root) as Element;
     const parentRect = parent.getBoundingClientRect();
     if (parentRect.width * parentRect.height > selection.width * selection.height * 1.5) {
       break;
@@ -268,7 +298,7 @@ export function buildDomDigest(selection: Rect, rootOverride?: Element): DomDige
       children: blocks.map((el) => serialize(el, 1)),
       truncatedChildren: Math.max(0, picked.length - MAX_CHILDREN),
     };
-    const elementCount = blocks.reduce((n, el) => n + el.querySelectorAll('*').length + 1, 0);
+    const elementCount = blocks.reduce((n, el) => n + [...deepElements(el)].length + 1, 0);
     return {
       root,
       rendered: `(region spanning ${picked.length} separate blocks)\n${renderDomDigest(root)}`,
@@ -277,7 +307,7 @@ export function buildDomDigest(selection: Rect, rootOverride?: Element): DomDige
     };
   }
   const rootEl = picked;
-  const elementCount = rootEl.querySelectorAll('*').length + 1;
+  const elementCount = [...deepElements(rootEl)].length + 1;
   const root = serialize(rootEl, 0);
   const related = collectRelatedNodes(rootEl);
   let rendered = renderDomDigest(root);

@@ -19,12 +19,34 @@
             <p>Any part of a page, ready for AI.</p>
           </div>
         </div>
-        <button class="btn btn-primary start" type="button">
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 5.5V3.5a1 1 0 0 1 1-1h2M10.5 2.5h2a1 1 0 0 1 1 1v2M13.5 10.5v2a1 1 0 0 1-1 1h-2M5.5 13.5h-2a1 1 0 0 1-1-1v-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-          <span>Peel</span>
+      </header>
+
+      <nav class="modes" aria-label="Start">
+        <button class="mode mode-peel start" type="button">
+          <span class="mode-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="16" height="16"><path d="M2.5 5.5V3.5a1 1 0 0 1 1-1h2M10.5 2.5h2a1 1 0 0 1 1 1v2M13.5 10.5v2a1 1 0 0 1-1 1h-2M5.5 13.5h-2a1 1 0 0 1-1-1v-2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </span>
+          <span class="mode-text"><b>Peel UI</b><span>Element or region</span></span>
           <kbd class="kbd">Alt L</kbd>
         </button>
-      </header>
+        <button class="mode mode-net net-start" type="button">
+          <span class="mode-icon" aria-hidden="true">
+            <svg viewBox="0 0 18 18" width="16" height="16"><path d="M2 6.5h9.5M8.5 3.5l3 3-3 3M16 11.5H6.5M9.5 8.5l-3 3 3 3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="mode-text"><b>Network</b><span>Every call, in full</span></span>
+          <kbd class="kbd">Alt ⇧ L</kbd>
+        </button>
+      </nav>
+
+      <div class="net-banner" role="status" hidden>
+        <span class="net-scanline" aria-hidden="true"></span>
+        <span class="live-dot" aria-hidden="true"></span>
+        <span class="net-banner-text">
+          <b>Recording network</b>
+          <span class="net-banner-meta"></span>
+        </span>
+        <button class="btn btn-quiet net-stop" type="button">Stop</button>
+      </div>
 
       <div class="watch-banner" role="status" hidden>
         <span class="live-dot" aria-hidden="true"></span>
@@ -42,9 +64,17 @@
         <div class="status-track" aria-hidden="true"><span></span></div>
       </div>
 
+      <section class="net-section" aria-label="Network recordings" hidden>
+        <div class="section-head">
+          <h2>Network recordings</h2>
+          <span class="count net-count"></span>
+        </div>
+        <ul class="list net-list"></ul>
+      </section>
+
       <section class="history" aria-label="Captures">
         <div class="section-head" hidden>
-          <h2>This session</h2>
+          <h2>UI captures</h2>
           <span class="count"></span>
         </div>
         <ul class="list"></ul>
@@ -62,6 +92,7 @@
             <li><b>Press Peel</b> or Alt + L on any website.</li>
             <li><b>Click an element</b>, or drag over a region. Arrow keys climb to the parent.</li>
             <li><b>Ask a question</b>, or leave it blank for a full analysis.</li>
+            <li><b>Network</b> records every call a page makes while you use it, with headers, payloads and responses, tied to what you clicked.</li>
           </ol>
           <p class="fine">Captures stay in this browser session and clear when Chrome closes.</p>
         </div>

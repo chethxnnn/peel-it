@@ -6,6 +6,8 @@ import {
 } from '../shared/messages';
 import { beginWatch, endWatch } from '../deep/watch-ui';
 import { PeelOverlay } from './overlay';
+import { endScanner, isScanning, mountScanner, showNetPrompt, updateScanner } from '../netmode/scanner';
+import type { NetOptions, NetSessionMeta } from '../netmode/types';
 
 /**
  * Content-script entry (injected on <all_urls> per the manifest).
@@ -33,7 +35,60 @@ function toggleOverlay(): void {
   overlay.mount();
 }
 
+// -- Network mode (v0.9.0) ---------------------------------------------
+
+function requestStop(): void {
+  void chrome.runtime.sendMessage({ type: 'peel:net-stop' }).catch(() => undefined);
+}
+
+function openNetPrompt(): void {
+  if (overlay) overlay.destroy();
+  if (isScanning()) return;
+  showNetPrompt(async (options: NetOptions) => {
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: 'peel:net-start',
+        options,
+        title: document.title,
+      })) as { ok: boolean; error?: string; meta?: NetSessionMeta } | undefined;
+      if (!res?.ok || !res.meta) return res?.error ?? 'Peel It could not start recording.';
+      // On reload the page is replaced; the new page mounts the scanner
+      // itself when it asks the worker for its state.
+      if (!options.reload) mountScanner(res.meta, requestStop, false);
+      return null;
+    } catch {
+      return 'The extension did not answer. Reload the page and try again.';
+    }
+  });
+}
+
+// A page that loads while a session runs on its tab (reload, link,
+// form post) picks the scanner straight back up.
+void chrome.runtime
+  .sendMessage({ type: 'peel:net-state' })
+  .then((res: unknown) => {
+    const meta = (res as { meta?: NetSessionMeta | null } | undefined)?.meta;
+    if (meta && meta.status === 'recording' && window.top === window) mountScanner(meta, requestStop, true);
+  })
+  .catch(() => undefined);
+
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+  const type = (message as { type?: unknown } | null)?.type;
+  if (window.top !== window && typeof type === 'string' && type.startsWith('peel:net')) return undefined;
+  if (type === 'peel:net-prompt') {
+    openNetPrompt();
+    sendResponse({ ok: true });
+    return undefined;
+  }
+  if (type === 'peel:net-tick') {
+    const m = message as { counts: NetSessionMeta['counts']; recent: string[] };
+    updateScanner(m.counts, m.recent);
+    return undefined;
+  }
+  if (type === 'peel:net-scan-end') {
+    void endScanner().then(() => sendResponse({ ok: true }));
+    return true;
+  }
   if (isToggleOverlayMessage(message)) {
     toggleOverlay();
     return undefined;

@@ -10,6 +10,8 @@ import {
 } from '../shared/evidence';
 import { buildPanelView, isStoredJobRecord, type EntryView } from './job-view';
 import { approxTokens, buildInsights, type Insights } from './insights';
+import { initNetPanel } from './net-panel';
+import { compactMagicMd } from '../generate/generate';
 
 /**
  * Side panel wiring (v0.8 redesign). Display decisions stay in the pure
@@ -33,10 +35,10 @@ const $ = <T extends Element>(selector: string): T => {
 };
 
 const statusEl = $<HTMLElement>('.status');
-const listEl = $<HTMLUListElement>('.list');
+const listEl = $<HTMLUListElement>('.history .list');
 const emptyEl = $<HTMLElement>('.empty');
-const sectionHead = $<HTMLElement>('.section-head');
-const countEl = $<HTMLElement>('.section-head .count');
+const sectionHead = $<HTMLElement>('.history .section-head');
+const countEl = $<HTMLElement>('.history .section-head .count');
 const startButton = $<HTMLButtonElement>('.start');
 const watchBanner = $<HTMLElement>('.watch-banner');
 const watchStop = $<HTMLButtonElement>('.watch-stop');
@@ -50,6 +52,7 @@ const openSections = new Set<string>();
 const tabById = new Map<string, Tab>();
 const seenIds = new Set<string>();
 let firstRender = true;
+let hasNetRecordings = false;
 
 // -- icons (static, our own markup) ---------------------------------------
 
@@ -61,6 +64,7 @@ const ICON = {
   json: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M5.5 2.5c-1.5 0-2 .7-2 2v1.3c0 .9-.5 1.5-1.3 1.7v1c.8.2 1.3.8 1.3 1.7v1.3c0 1.3.5 2 2 2M10.5 2.5c1.5 0 2 .7 2 2v1.3c0 .9.5 1.5 1.3 1.7v1c-.8.2-1.3.8-1.3 1.7v1.3c0 1.3-.5 2-2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
   eye: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M1.8 8S4.2 3.5 8 3.5 14.2 8 14.2 8 11.8 12.5 8 12.5 1.8 8 1.8 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>',
   chevron: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  compact: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3 4h10M3 8h6M3 12h8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
   region: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
 };
 
@@ -440,6 +444,13 @@ function buildActions(job: CaptureJob): HTMLElement {
     copy.innerHTML = `${ICON.copy}<span>Copy Magic MD</span>`;
     copy.addEventListener('click', () => void copyText(copy, job.markdown as string, 'Copied'));
     bar.append(copy);
+    // v0.9.0 (gap 11): the compact edition for chat tools - same
+    // evidence, the long method manual swapped for a short router.
+    bar.append(
+      iconButton(ICON.compact, 'Copy compact MD (for chat tools)', (b) => {
+        void copyText(b, compactMagicMd(job.markdown as string));
+      }),
+    );
     bar.append(
       iconButton(ICON.download, 'Download the .md again', (b) => {
         void downloadBlob(job.markdown as string, 'text/markdown', job.mdFileName ?? 'peel-it-capture.md').then(
@@ -589,9 +600,10 @@ async function refresh(): Promise<void> {
 
   listEl.replaceChildren(...view.entries.map((entry, i) => buildCard(entry, i)));
   const hasEntries = view.entries.length > 0;
-  emptyEl.hidden = hasEntries || view.writing;
+  emptyEl.hidden = hasEntries || view.writing || hasNetRecordings;
   sectionHead.hidden = !hasEntries;
   countEl.textContent = `${view.entries.length} ${view.entries.length === 1 ? 'capture' : 'captures'}`;
+  document.body.classList.toggle('has-content', hasEntries || hasNetRecordings);
   firstRender = false;
 }
 
@@ -615,6 +627,11 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     (key) => key === JOBS_INDEX_KEY || key.startsWith('peel:job:') || key.startsWith('peel:deep-arm:'),
   );
   if (touched) void refresh();
+});
+
+initNetPanel(() => {
+  hasNetRecordings = !document.querySelector<HTMLElement>('.net-section')?.hidden;
+  void refresh();
 });
 
 void refresh();

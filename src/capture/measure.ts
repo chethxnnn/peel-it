@@ -1,5 +1,13 @@
 import type { Rect } from '../content/geometry';
 import {
+  composedContains,
+  composedParent,
+  deepElements,
+  deepRect,
+  styleOf,
+  type DeepWalkStats,
+} from './deep-dom';
+import {
   extractSprite,
   scrubImageUrl,
   type MeasuredElement,
@@ -39,6 +47,13 @@ export interface MeasureResult {
   elements: MeasuredElement[];
   totalIntersecting: number;
   context: SurroundingContext;
+  /**
+   * The measured DOM nodes, in the same order as `elements`. Live
+   * references for the design-detail pass only; never serialised.
+   */
+  nodes: HTMLElement[];
+  /** What the composed-tree walk entered (shadow roots, frames). */
+  walk: DeepWalkStats;
 }
 
 interface RefEntry {
@@ -60,10 +75,10 @@ function ownText(el: HTMLElement): string {
 
 function depthOf(el: HTMLElement): number {
   let depth = 0;
-  let node: HTMLElement | null = el;
+  let node: Element | null = el;
   while (node !== null && node !== document.body && depth < 64) {
     depth += 1;
-    node = node.parentElement;
+    node = composedParent(node);
   }
   return depth;
 }
@@ -94,8 +109,12 @@ function intersects(a: DOMRect, s: Rect): boolean {
   );
 }
 
+function gradientOf(backgroundImage: string): string | null {
+  return /gradient\(/.test(backgroundImage) ? backgroundImage : null;
+}
+
 function toMeasured(el: HTMLElement, rect: DOMRect): MeasuredElement {
-  const style = window.getComputedStyle(el);
+  const style = styleOf(el);
   const tag = el.tagName.toLowerCase();
   const role = el.getAttribute('role');
   const anchor = el.closest('a');
@@ -131,6 +150,7 @@ function toMeasured(el: HTMLElement, rect: DOMRect): MeasuredElement {
       role === 'link' ||
       el.isContentEditable,
     cursor: style.cursor,
+    gradient: gradientOf(style.backgroundImage),
     href:
       el instanceof HTMLAnchorElement
         ? el.href
@@ -181,24 +201,33 @@ function describeLandmark(el: HTMLElement): string | null {
   return null;
 }
 
-function buildContext(refs: RefEntry[], selection: Rect): SurroundingContext {
-  const centerX = selection.x + selection.width / 2;
-  const centerY = selection.y + selection.height / 2;
-  const containing = refs
-    .filter(
-      (r) =>
-        centerX >= r.rect.left &&
-        centerX <= r.rect.right &&
-        centerY >= r.rect.top &&
-        centerY <= r.rect.bottom,
-    )
-    .sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height);
+function lowestCommonComposedAncestor(els: Element[]): Element | null {
+  const first = els[0];
+  if (first === undefined) return null;
+  let candidate: Element | null = first;
+  while (candidate !== null) {
+    const c = candidate;
+    if (els.every((el) => composedContains(c, el))) return c;
+    candidate = composedParent(candidate);
+  }
+  return null;
+}
+
+/**
+ * v0.9.0 (gap 10): the landmarks come from the region's own root (the
+ * picked element, or the lowest common ancestor of what was measured),
+ * not from the element under the selection's centre. A drag over a
+ * header and the top of main used to say "inside main" only.
+ */
+function buildContext(refs: RefEntry[], selection: Rect, scope?: Element | null): SurroundingContext {
+  const anchor =
+    scope ?? lowestCommonComposedAncestor(refs.slice(0, 120).map((r) => r.el));
   const landmarks: string[] = [];
-  let node: HTMLElement | null = containing[0]?.el ?? null;
+  let node: Element | null = anchor;
   while (node !== null && node !== document.body && landmarks.length < 4) {
-    const descriptor = describeLandmark(node);
+    const descriptor = describeLandmark(node as HTMLElement);
     if (descriptor !== null) landmarks.unshift(descriptor);
-    node = node.parentElement;
+    node = composedParent(node);
   }
 
   let headingAbove: string | null = null;
@@ -224,14 +253,16 @@ function buildContext(refs: RefEntry[], selection: Rect): SurroundingContext {
 export function measureSelection(selection: Rect, scope?: Element | null): MeasureResult {
   const refs: RefEntry[] = [];
   let totalIntersecting = 0;
-  for (const el of document.querySelectorAll<HTMLElement>('body *')) {
-    if (el.id === 'peel-it-overlay-host') continue;
-    if (SKIP_TAGS.has(el.tagName)) continue;
-    if (scope != null && !scope.contains(el)) continue;
-    const rect = el.getBoundingClientRect();
+  const walk: DeepWalkStats = { shadowRoots: 0, frames: 0, blockedFrames: 0 };
+  for (const item of deepElements(document.body, walk)) {
+    const el = item.el as HTMLElement;
+    if (el.id === 'peel-it-overlay-host' || el.id === 'peel-it-net-host') continue;
+    if (SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
+    if (scope != null && !composedContains(scope, el)) continue;
+    const rect = deepRect(item);
     if (rect.width === 0 || rect.height === 0) continue;
     if (!intersects(rect, selection)) continue;
-    const style = window.getComputedStyle(el);
+    const style = styleOf(el);
     if (style.display === 'none' || style.visibility === 'hidden') continue;
     totalIntersecting += 1;
     if (refs.length < MAX_MEASURED_ELEMENTS) refs.push({ el, rect });
@@ -252,6 +283,8 @@ export function measureSelection(selection: Rect, scope?: Element | null): Measu
   return {
     elements: refs.map((r) => toMeasured(r.el, r.rect)),
     totalIntersecting,
-    context: buildContext(refs, selection),
+    context: buildContext(refs, selection, scope),
+    nodes: refs.map((r) => r.el),
+    walk,
   };
 }

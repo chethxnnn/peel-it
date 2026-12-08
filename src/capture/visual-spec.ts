@@ -45,6 +45,8 @@ export interface MeasuredElement {
   disabled: boolean;
   /** Sprite / image facts (v0.6.0), when the element paints an image. */
   sprite: SpriteFact | null;
+  /** v0.9.0 (gap 9): a gradient background-image, verbatim. */
+  gradient?: string | null;
 }
 
 /**
@@ -146,6 +148,11 @@ export function colorToHex(color: string): string {
   return hex;
 }
 
+/** Rewrite every rgb()/rgba() inside a gradient (or any CSS value) as hex. */
+export function gradientToHex(value: string): string {
+  return value.replace(/rgba?\([^)]*\)/g, (m) => colorToHex(m).replace(/ at (\d+)% opacity/, ' $1%'));
+}
+
 function countBy<T>(items: T[], key: (item: T) => string): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of items) {
@@ -196,7 +203,10 @@ function describeElement(el: MeasuredElement): string {
     if (!TRANSPARENT.has(el.backgroundColor)) {
       parts.push(`on ${colorToHex(el.backgroundColor)}`);
     }
+  } else if (!TRANSPARENT.has(el.backgroundColor) && el.backgroundColor !== '') {
+    parts.push(`fill ${colorToHex(el.backgroundColor)}`);
   }
+  if (el.gradient != null) parts.push(`gradient ${gradientToHex(el.gradient)}`);
   // Link targets obey the same URL discipline as everything else
   // in the file: origin + path, query values withheld. A live
   // YouTube capture (15 Nov 2026) printed a full Google Ads click

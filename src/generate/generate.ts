@@ -212,7 +212,48 @@ function renderStyleSummary(evidence: Evidence): string {
       ? `- Box shadows: ${summary.shadows.join('; ')}`
       : '- Box shadows: none observed',
   );
+  if (summary.gradients !== undefined && summary.gradients.length > 0) {
+    lines.push(`- Gradients: ${summary.gradients.join('; ')}`);
+  }
+  const detail = renderDesignDetail(evidence);
+  if (detail !== '') lines.push('', detail);
   return lines.join('\n');
+}
+
+/**
+ * Section 2.4b (v0.9.0): the design detail a faithful rebuild needs.
+ * Rendered inside the style slot so the template stays unchanged.
+ */
+export function renderDesignDetail(evidence: Evidence): string {
+  const d = evidence.designDetail;
+  if (d == null) return '';
+  const block = (title: string, rows: string[], empty: string): string =>
+    rows.length > 0
+      ? `**${title}**\n${rows.map((r) => `- ${r}`).join('\n')}`
+      : `**${title}**\n- ${empty}`;
+  const out: string[] = ['#### 2.4b Design detail - layout rules, states, pseudo-elements, tokens'];
+  if (d.composedNote) out.push(`- ${d.composedNote}`);
+  out.push(`- Stylesheets: ${d.stylesheetNote}`);
+  out.push(block('Layout rules (one line per container, reading order)', d.layout, 'none recorded'));
+  out.push(block('Text styles', d.typography, 'none recorded'));
+  out.push(
+    block(
+      'Interaction states (:hover, :focus, :active ... rules that target this region)',
+      d.states,
+      'no state rules target these elements in the readable stylesheets',
+    ),
+  );
+  out.push(block('Transitions', d.transitions, 'none'));
+  if (d.keyframes.length > 0) {
+    out.push(`**Keyframes used here**\n\`\`\`css\n${d.keyframes.join('\n\n')}\n\`\`\``);
+  }
+  out.push(block('Pseudo-elements (::before / ::after)', d.pseudoElements, 'none render content here'));
+  out.push(block('CSS variables used by this region (resolved)', d.variables, 'none referenced by matching rules'));
+  if (d.rootVariables.length > 0) {
+    out.push(block('Site design tokens (custom properties on :root)', d.rootVariables, ''));
+  }
+  out.push(block('Font sources (@font-face)', d.fontFaces, 'no @font-face rules for these families (system or unreadable fonts)'));
+  return out.join('\n\n');
 }
 
 function renderScriptInventory(evidence: Evidence): string {
@@ -252,11 +293,25 @@ function renderNetworkSummary(evidence: Evidence): string {
   lines.push(
     `- Requests seen: ${summary.totalRequestsSeen} in total; the ${Math.min(NETWORK_ENTRY_CAP, summary.entries.length)} longest of ${summary.entries.length} recorded entries are listed below.`,
   );
-  lines.push(
-    summary.apiOrigins.length > 0
-      ? `- API origins: ${summary.apiOrigins.join(', ')}`
-      : '- API origins: none extracted',
-  );
+  if (summary.dataOrigins !== undefined) {
+    // v0.9.0 (gap 8): data endpoints and static hosts, separated.
+    lines.push(
+      summary.dataOrigins.length > 0
+        ? `- Data endpoints (fetch / XHR / beacon origins): ${summary.dataOrigins.join(', ')}`
+        : '- Data endpoints: no fetch or XHR calls in resource timing',
+    );
+    lines.push(
+      (summary.assetOrigins ?? []).length > 0
+        ? `- Static asset hosts (scripts, styles, images, fonts only): ${(summary.assetOrigins ?? []).join(', ')}`
+        : '- Static asset hosts: none besides the page',
+    );
+  } else {
+    lines.push(
+      summary.apiOrigins.length > 0
+        ? `- API origins: ${summary.apiOrigins.join(', ')}`
+        : '- API origins: none extracted',
+    );
+  }
   const top = [...summary.entries]
     .sort((a, b) => b.durationMs - a.durationMs)
     .slice(0, NETWORK_ENTRY_CAP);
@@ -557,4 +612,40 @@ export function generateMagicMd(evidence: Evidence): GeneratedMagicMd {
   );
   const markdown = insertIntentProfileBlock(filled, evidence);
   return { markdown, fileName: magicMdFileName(evidence) };
+}
+
+/**
+ * v0.9.0 (gap 11): the compact form of a Magic MD for chat tools.
+ * The 27 KB execution manual (section 0), the per-lane investigation
+ * program (section 3) and the appendix are swapped for a short router;
+ * the capture, all evidence and the answer spec stay intact.
+ */
+export function compactMagicMd(markdown: string): string {
+  const s0 = markdown.indexOf('## §0');
+  const s1 = markdown.indexOf('## §1');
+  if (s0 === -1 || s1 === -1 || s1 < s0) return markdown;
+  const router = [
+    '## §0 · HOW TO USE THIS FILE (compact edition)',
+    '',
+    'You are reading evidence Peel It recorded from a live web page. Work from it, not from guesses.',
+    '',
+    '1. Read §1 (what the user selected and asked) and answer THAT first.',
+    '2. Ground every claim in §2. Tag each claim **[observed]** (seen in §2), **[inferred]** (reasoned from §2) or **[unknown]**.',
+    '3. To rebuild: reproduce §2.2 (Visual Spec) and §2.4b (layout rules, states, pseudo-elements, tokens) exactly; take data shapes from §2.8-§2.9.',
+    '4. Never invent endpoints, keys or libraries that §2 does not show. Values marked withheld were redacted on purpose.',
+    '5. Finish with §6: what stays unknown and how confident you are.',
+    '',
+    '_This is the compact edition. The full file adds the method manual and per-tool investigation lanes._',
+    '',
+  ].join('\n');
+  let out = markdown.slice(0, s0) + router + markdown.slice(s1);
+  const s3 = out.indexOf('## §3');
+  const s4 = out.indexOf('## §4');
+  if (s3 !== -1 && s4 > s3) out = out.slice(0, s3) + out.slice(s4);
+  const app = out.indexOf('## APPENDIX');
+  if (app !== -1) {
+    const next = out.indexOf('\n## ', app + 5);
+    out = next === -1 ? out.slice(0, app) : out.slice(0, app) + out.slice(next + 1);
+  }
+  return out;
 }

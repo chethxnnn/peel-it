@@ -12,5 +12,11 @@ export default defineConfig({
     // folder can be loaded unpacked as-is.
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      // Pages not named in the manifest: the Network mode exporter.
+      input: {
+        offscreen: 'src/offscreen/offscreen.html',
+      },
+    },
   },
 });

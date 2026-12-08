@@ -1,5 +1,5 @@
 import type { StyleSummary } from '../shared/evidence';
-import type { MeasuredElement } from './visual-spec';
+import { colorToHex, gradientToHex, type MeasuredElement } from './visual-spec';
 
 /**
  * Section 2.4 style and token summary: aggregate the fonts, colours,
@@ -40,8 +40,11 @@ export function summarizeStyles(elements: MeasuredElement[]): StyleSummary {
   // Palette: text colours plus non-transparent backgrounds.
   const paletteMap = new Map<string, number>();
   const addColor = (color: string) => {
-    if (TRANSPARENT.has(color)) return;
-    paletteMap.set(color, (paletteMap.get(color) ?? 0) + 1);
+    if (TRANSPARENT.has(color) || color === '') return;
+    // v0.9.0 (gap 9): one colour format everywhere in the file - hex,
+    // with alpha written out - the same strings the Visual Spec uses.
+    const hex = colorToHex(color);
+    paletteMap.set(hex, (paletteMap.get(hex) ?? 0) + 1);
   };
   for (const el of elements) {
     addColor(el.color);
@@ -68,9 +71,19 @@ export function summarizeStyles(elements: MeasuredElement[]): StyleSummary {
     ...new Set(elements.map((el) => el.boxShadow).filter((s) => s !== '' && s !== 'none')),
   ].slice(0, MAX_SHADOWS);
 
+  const gradients = [
+    ...new Set(
+      elements
+        .map((el) => el.gradient ?? null)
+        .filter((g): g is string => g !== null)
+        .map(gradientToHex),
+    ),
+  ].slice(0, 6);
+
   return {
     fonts,
     palette,
+    gradients,
     spacingScalePx: [...spacing].sort((a, b) => a - b),
     radii,
     shadows,
