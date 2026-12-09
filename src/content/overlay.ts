@@ -1,3 +1,4 @@
+import { markOverlayClosed } from '../shared/own-ui';
 import tokensCss from '../design/tokens.css?inline';
 import { runCapture } from '../capture/capture';
 import {
@@ -185,6 +186,7 @@ export class PeelOverlay {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('scroll', this.handleScroll, true);
     this.host.remove();
+    markOverlayClosed();
     this.onDismiss?.();
   }
 

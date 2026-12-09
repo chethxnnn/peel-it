@@ -211,7 +211,7 @@ function pickRoot(selection: Rect): Element | Element[] | null {
   const all = [...deepElements(document.body)];
   for (const item of all) {
     const el = item.el;
-    if (el.id === 'peel-it-overlay-host' || el.id === 'peel-it-net-host' || SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
+    if (el.id.startsWith('peel-it-') || SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
     const rect = deepRect(item);
     if (rect.width === 0 || rect.height === 0) continue;
     if (fullyInside(rect, selection)) {
@@ -254,7 +254,7 @@ function pickRoot(selection: Rect): Element | Element[] | null {
   let bestArea = Number.POSITIVE_INFINITY;
   for (const item of all) {
     const el = item.el;
-    if (el.id === 'peel-it-overlay-host' || el.id === 'peel-it-net-host' || SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
+    if (el.id.startsWith('peel-it-') || SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
     const rect = deepRect(item);
     if (
       centerX >= rect.left &&
@@ -467,7 +467,7 @@ function collectRelatedNodes(rootEl: Element): DomDigestNode[] {
     seenSignatures.add(signature);
     // TEMPLATE is skipped for the digest itself but is a prime
     // related-node candidate: parked markup is what templates are.
-    if (el.id === 'peel-it-overlay-host') continue;
+    if (el.id.startsWith('peel-it-')) continue;
     if (el.tagName !== 'TEMPLATE' && SKIP_TAGS.has(el.tagName)) continue;
     if (el === rootEl || rootEl.contains(el)) continue;
     const style = window.getComputedStyle(el as HTMLElement);

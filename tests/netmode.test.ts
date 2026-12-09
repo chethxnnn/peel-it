@@ -96,8 +96,12 @@ describe('header masking', () => {
       ],
       false,
     );
-    expect(masked[0]?.[1]).toBe('sid=<withheld>; theme=<withheld>');
-    expect(masked[1]?.[1]).toMatch(/^Bearer <withheld: \d+ chars>$/);
+    expect(masked[0]?.[1]).toMatch(/^sid=<withheld #[0-9a-f]{6}>; theme=<withheld #[0-9a-f]{6}>$/);
+    expect(masked[0]?.[1]).not.toContain('abc');
+    expect(masked[1]?.[1]).toMatch(/^Bearer <withheld: \d+ chars #[0-9a-f]{6}>$/);
+    // the same secret gets the same fingerprint in another header
+    const again = maskHeaders([['Authorization', 'Bearer eyJhbGciOi.secret']], false);
+    expect(again[0]?.[1]).toBe(masked[1]?.[1]);
     expect(masked[2]?.[1]).toBe('text/html');
     expect(maskHeaders([['Cookie', 'a=b']], true)[0]?.[1]).toBe('a=b');
   });

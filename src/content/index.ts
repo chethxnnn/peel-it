@@ -6,8 +6,9 @@ import {
 } from '../shared/messages';
 import { beginWatch, endWatch } from '../deep/watch-ui';
 import { PeelOverlay } from './overlay';
-import { endScanner, isScanning, mountScanner, showNetPrompt, updateScanner } from '../netmode/scanner';
-import type { NetOptions, NetSessionMeta } from '../netmode/types';
+import { runDesignScan } from '../design-system/run';
+import { endScanner, isScanning, mountScanner, showNetPrompt, updateScanner, type PromptDefaults } from '../netmode/scanner';
+import type { NetOptions, NetSessionMeta, SessionMode } from '../netmode/types';
 
 /**
  * Content-script entry (injected on <all_urls> per the manifest).
@@ -41,7 +42,7 @@ function requestStop(): void {
   void chrome.runtime.sendMessage({ type: 'peel:net-stop' }).catch(() => undefined);
 }
 
-function openNetPrompt(): void {
+function openNetPrompt(mode: SessionMode = 'network', defaults: PromptDefaults = {}): void {
   if (overlay) overlay.destroy();
   if (isScanning()) return;
   showNetPrompt(async (options: NetOptions) => {
@@ -59,7 +60,7 @@ function openNetPrompt(): void {
     } catch {
       return 'The extension did not answer. Reload the page and try again.';
     }
-  });
+  }, mode, defaults);
 }
 
 // A page that loads while a session runs on its tab (reload, link,
@@ -76,7 +77,19 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
   const type = (message as { type?: unknown } | null)?.type;
   if (window.top !== window && typeof type === 'string' && type.startsWith('peel:net')) return undefined;
   if (type === 'peel:net-prompt') {
-    openNetPrompt();
+    const m = message as { mode?: SessionMode; defaults?: PromptDefaults };
+    openNetPrompt(m.mode ?? 'network', m.defaults ?? {});
+    sendResponse({ ok: true });
+    return undefined;
+  }
+  if (type === 'peel:design-scan') {
+    if (overlay) overlay.destroy();
+    void runDesignScan().then(sendResponse);
+    return true;
+  }
+  if (type === 'peel:net-mount') {
+    const m = message as { meta: NetSessionMeta };
+    mountScanner(m.meta, requestStop, false);
     sendResponse({ ok: true });
     return undefined;
   }

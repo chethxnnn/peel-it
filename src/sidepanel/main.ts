@@ -1,6 +1,10 @@
 import '@fontsource-variable/inter/wght.css';
 import '../design/tokens.css';
 import './panel.css';
+import { initDock } from './dock';
+import { registerDesignSource } from './design-panel';
+import { copyBar, initFeed, moreFiles, registerSource, type FeedEntry } from './feed';
+import { loadSettings } from '../shared/settings';
 import {
   JOBS_INDEX_KEY,
   isCaptureStub,
@@ -8,9 +12,9 @@ import {
   type CaptureJob,
   type StoredJobRecord,
 } from '../shared/evidence';
-import { buildPanelView, isStoredJobRecord, type EntryView } from './job-view';
+import { hostnameOf, isStoredJobRecord, recordToEntry, type EntryView } from './job-view';
 import { approxTokens, buildInsights, type Insights } from './insights';
-import { initNetPanel } from './net-panel';
+import { registerNetSource } from './net-panel';
 import { compactMagicMd } from '../generate/generate';
 
 /**
@@ -34,12 +38,6 @@ const $ = <T extends Element>(selector: string): T => {
   return node;
 };
 
-const statusEl = $<HTMLElement>('.status');
-const listEl = $<HTMLUListElement>('.history .list');
-const emptyEl = $<HTMLElement>('.empty');
-const sectionHead = $<HTMLElement>('.history .section-head');
-const countEl = $<HTMLElement>('.history .section-head .count');
-const startButton = $<HTMLButtonElement>('.start');
 const watchBanner = $<HTMLElement>('.watch-banner');
 const watchStop = $<HTMLButtonElement>('.watch-stop');
 
@@ -47,12 +45,8 @@ type Tab = 'tokens' | 'md' | 'stages';
 
 let recordsById = new Map<string, StoredJobRecord>();
 let watchingJobId: string | null = null;
-const expandedIds = new Set<string>();
 const openSections = new Set<string>();
 const tabById = new Map<string, Tab>();
-const seenIds = new Set<string>();
-let firstRender = true;
-let hasNetRecordings = false;
 
 // -- icons (static, our own markup) ---------------------------------------
 
@@ -362,7 +356,7 @@ function buildTokens(job: CaptureJob, insights: Insights): HTMLElement {
 function buildMd(job: CaptureJob): HTMLElement {
   const wrap = el('div', 'md');
   if (job.markdown === null) {
-    wrap.append(el('p', 'tk-empty', 'The Magic MD was not generated for this capture. The evidence was saved.'));
+    wrap.append(el('p', 'tk-empty', 'The component file was not written for this capture. The evidence was saved.'));
     return wrap;
   }
   const meta = el('div', 'md-meta');
@@ -403,7 +397,7 @@ function segmented(jobId: string, panes: Record<Tab, HTMLElement>): HTMLElement 
   seg.append(thumb);
   const labels: [Tab, string][] = [
     ['tokens', 'Tokens'],
-    ['md', 'Magic MD'],
+    ['md', 'File'],
     ['stages', 'Stages'],
   ];
   const current = tabById.get(jobId) ?? 'tokens';
@@ -436,32 +430,26 @@ function segmented(jobId: string, panes: Record<Tab, HTMLElement>): HTMLElement 
 
 // -- cards -----------------------------------------------------------------------------
 
-function buildActions(job: CaptureJob): HTMLElement {
-  const bar = el('div', 'actions');
+async function buildActions(job: CaptureJob): Promise<HTMLElement> {
+  const wrap = el('div', 'detail-actions');
   if (job.markdown !== null) {
-    const copy = el('button', 'btn btn-primary btn-wide');
-    copy.type = 'button';
-    copy.innerHTML = `${ICON.copy}<span>Copy Magic MD</span>`;
-    copy.addEventListener('click', () => void copyText(copy, job.markdown as string, 'Copied'));
-    bar.append(copy);
-    // v0.9.0 (gap 11): the compact edition for chat tools - same
-    // evidence, the long method manual swapped for a short router.
-    bar.append(
-      iconButton(ICON.compact, 'Copy compact MD (for chat tools)', (b) => {
-        void copyText(b, compactMagicMd(job.markdown as string));
-      }),
-    );
-    bar.append(
-      iconButton(ICON.download, 'Download the .md again', (b) => {
-        void downloadBlob(job.markdown as string, 'text/markdown', job.mdFileName ?? 'peel-it-capture.md').then(
-          () => confirm(b, true),
-          () => confirm(b, false),
-        );
+    const md = job.markdown;
+    const s = await loadSettings();
+    const name = job.mdFileName ?? 'peel-it-capture.md';
+    wrap.append(
+      copyBar({
+        short: async () => compactMagicMd(md),
+        full: async () => md,
+        fileName: (len) => (len === 'short' ? name.replace(/\.md$/, '-short.md') : name),
+        site: hostnameOf(job.evidence.captureFacts.url),
+        defaultLength: s.mdLength === 'full' ? 'full' : 'short',
+        hint: { short: 'evidence + short rules', full: 'evidence + full method' },
       }),
     );
   }
-  bar.append(iconButton(ICON.json, 'Copy evidence JSON', (b) => void copyText(b, JSON.stringify(job.evidence, null, 2))));
-  bar.append(
+  const files = el('div', 'actions');
+  files.append(iconButton(ICON.json, 'Copy evidence JSON', (b) => void copyText(b, JSON.stringify(job.evidence, null, 2))));
+  files.append(
     iconButton(ICON.pack, 'Download evidence pack (JSON + screenshot)', (b) => {
       void downloadEvidencePack(job).then(
         () => confirm(b, true),
@@ -469,7 +457,9 @@ function buildActions(job: CaptureJob): HTMLElement {
       );
     }),
   );
-  return bar;
+  files.append(el('span', 'fine-print', 'Evidence JSON and the screenshot, for sandbox tools.'));
+  wrap.append(moreFiles(files));
+  return wrap;
 }
 
 function buildDeep(job: CaptureJob): HTMLElement | null {
@@ -497,119 +487,113 @@ function titleCase(profile: string): string {
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
 
-function buildCard(entry: EntryView, index: number): HTMLLIElement {
+/** The detail page body for one capture (opened from the feed). */
+async function captureDetail(entry: EntryView): Promise<HTMLElement> {
   const record = recordsById.get(entry.id);
   const job = record !== undefined && !isCaptureStub(record) ? record : null;
-  const item = el('li', 'card');
-  item.dataset.state = entry.state;
-  if (!seenIds.has(entry.id)) {
-    item.classList.add(firstRender ? 'enter-soft' : 'enter');
-    item.style.setProperty('--stagger', String(firstRender ? Math.min(index, 6) : 0));
-    seenIds.add(entry.id);
+  const body = el('div', 'detail detail-capture');
+  if (entry.notePreview !== null) body.append(el('p', 'detail-note', `“${entry.notePreview}”`));
+  if (entry.errorLine !== null) body.append(el('p', 'card-error', entry.errorLine));
+  if (job === null) {
+    body.append(buildStages(entry));
+    return body;
   }
-  const expanded = expandedIds.has(entry.id);
-
-  const head = el('button', 'card-head');
-  head.type = 'button';
-  head.setAttribute('aria-expanded', String(expanded));
-
-  const thumb = el('span', 'thumb');
-  if (job?.screenshotDataUrl) {
+  if (job.screenshotDataUrl) {
+    const shot = el('figure', 'shot');
     const img = el('img');
     img.src = job.screenshotDataUrl;
-    img.alt = '';
-    thumb.append(img);
-  } else {
-    thumb.classList.add('thumb-empty');
-    thumb.innerHTML = ICON.region;
+    img.alt = 'Screenshot of the captured region';
+    shot.append(img);
+    body.append(shot);
   }
-
-  const main = el('span', 'card-main');
-  main.append(el('span', 'card-title', entry.title));
-  main.title = entry.label;
-  const metaParts = [entry.host, entry.timeLabel];
-  if (job !== null && job.evidence.intentProfile !== 'DEFAULT') metaParts.push(titleCase(job.evidence.intentProfile));
-  if (job !== null && job.evidence.deepWatch) metaParts.push('Deep Watch');
-  main.append(el('span', 'card-meta', metaParts.filter(Boolean).join(' · ')));
-  if (entry.notePreview !== null) main.append(el('span', 'card-note', `“${entry.notePreview}”`));
-
-  const side = el('span', 'card-side');
-  side.append(el('span', `chip chip-${entry.chipTone}`, entry.chipText));
-  const chev = el('span', 'chev');
-  chev.innerHTML = ICON.chevron;
-  side.append(chev);
-
-  head.append(thumb, main, side);
-  item.append(head);
-
-  if (entry.errorLine !== null) item.append(el('p', 'card-error', entry.errorLine));
-
-  const { outer, inner } = reveal(expanded);
-  const body = el('div', 'card-body');
-  if (job !== null) {
-    if (job.screenshotDataUrl) {
-      const shot = el('figure', 'shot');
-      const img = el('img');
-      img.src = job.screenshotDataUrl;
-      img.alt = 'Screenshot of the captured region';
-      shot.append(img);
-      body.append(shot);
-    }
-    body.append(buildActions(job));
-    const deep = buildDeep(job);
-    if (deep) body.append(deep);
-    body.append(
-      segmented(job.id, {
-        tokens: buildTokens(job, buildInsights(job.evidence)),
-        md: buildMd(job),
-        stages: buildStages(entry),
-      }),
-    );
-  } else {
-    body.append(buildStages(entry));
-  }
-  inner.append(body);
-  item.append(outer);
-
-  head.addEventListener('click', () => {
-    const next = !expandedIds.has(entry.id);
-    if (next) expandedIds.add(entry.id);
-    else expandedIds.delete(entry.id);
-    setOpen(outer, head, next);
-  });
-  return item;
+  body.append(await buildActions(job));
+  const deep = buildDeep(job);
+  if (deep) body.append(deep);
+  body.append(
+    segmented(job.id, {
+      tokens: buildTokens(job, buildInsights(job.evidence)),
+      md: buildMd(job),
+      stages: buildStages(entry),
+    }),
+  );
+  return body;
 }
 
-// -- render ------------------------------------------------------------------------------
+function captureLine(entry: EntryView, job: CaptureJob | null): string {
+  if (entry.state === 'capturing') return 'Writing your file…';
+  if (entry.state === 'failed' || entry.state === 'interrupted') return entry.errorLine ?? entry.chipText;
+  const parts: string[] = [];
+  if (job?.markdown) parts.push(`Component file · ${approxTokens(job.markdown)}`);
+  else parts.push('Evidence saved');
+  if (job !== null && job.evidence.intentProfile !== 'DEFAULT') parts.push(titleCase(job.evidence.intentProfile));
+  if (job?.evidence.deepWatch) parts.push('Deep Watch');
+  if (entry.state === 'partial') parts.push('partial');
+  return parts.join(' · ');
+}
 
-async function refresh(): Promise<void> {
+async function removeCapture(id: string): Promise<void> {
+  const got = await chrome.storage.session.get(JOBS_INDEX_KEY);
+  const ids = Array.isArray(got[JOBS_INDEX_KEY]) ? (got[JOBS_INDEX_KEY] as string[]) : [];
+  await chrome.storage.session.set({ [JOBS_INDEX_KEY]: ids.filter((x) => x !== id) });
+  await chrome.storage.session.remove(jobStorageKey(id));
+}
+
+async function captureEntries(): Promise<FeedEntry[]> {
   const records = await loadRecords();
   recordsById = new Map(records.map((r) => [r.id, r]));
-  const view = buildPanelView(records, Date.now());
-
-  statusEl.hidden = !view.writing;
+  void maybeCopy(records);
   watchBanner.hidden = watchingJobId === null;
-
-  // A brand-new finished capture opens itself: the result is what the
-  // person came to the panel for.
-  for (const entry of view.entries) {
-    if (!seenIds.has(entry.id) && !firstRender && (entry.state === 'ready' || entry.state === 'partial')) {
-      expandedIds.add(entry.id);
-    }
-  }
-
-  listEl.replaceChildren(...view.entries.map((entry, i) => buildCard(entry, i)));
-  const hasEntries = view.entries.length > 0;
-  emptyEl.hidden = hasEntries || view.writing || hasNetRecordings;
-  sectionHead.hidden = !hasEntries;
-  countEl.textContent = `${view.entries.length} ${view.entries.length === 1 ? 'capture' : 'captures'}`;
-  document.body.classList.toggle('has-content', hasEntries || hasNetRecordings);
-  firstRender = false;
+  const now = Date.now();
+  return records.map((record) => {
+    const entry = recordToEntry(record, now);
+    const job = !isCaptureStub(record) ? (record as CaptureJob) : null;
+    const state = entry.state === 'capturing' ? 'working' : entry.state === 'interrupted' ? 'failed' : entry.state;
+    const item: FeedEntry = {
+      key: `capture:${entry.id}`,
+      kind: 'capture',
+      site: entry.host || 'this page',
+      title: entry.title,
+      line: captureLine(entry, job),
+      at: entry.sortKey || now,
+      state,
+      thumb: job?.screenshotDataUrl ? { img: job.screenshotDataUrl } : {},
+      sig: `${entry.state}|${job?.markdown?.length ?? 0}|${job?.evidence.deepWatch ? 1 : 0}|${watchingJobId ?? ''}`,
+      copy: job?.markdown ? async () => copyForAi(job) : null,
+      copyLabel: 'Copy for AI',
+      detail: () => captureDetail(recordToEntry(recordsById.get(entry.id) ?? record, Date.now())),
+      remove: () => removeCapture(entry.id),
+    };
+    return item;
+  });
 }
 
-startButton.addEventListener('click', () => {
-  void chrome.runtime.sendMessage({ type: 'peel:panel-start' }).catch(() => undefined);
-});
+/** What the row's Copy puts on the clipboard (Settings > Files decides the length). */
+async function copyForAi(job: CaptureJob): Promise<string> {
+  const md = job.markdown as string;
+  const s = await loadSettings();
+  return s.mdLength === 'short' ? compactMagicMd(md) : md;
+}
+
+// v1.0: copy a finished capture to the clipboard when Settings ask for it.
+const copiedIds = new Set<string>();
+let copyPrimed = false;
+async function maybeCopy(records: StoredJobRecord[]): Promise<void> {
+  const ready = records.filter((r): r is CaptureJob & StoredJobRecord => !isCaptureStub(r) && typeof (r as CaptureJob).markdown === 'string');
+  if (!copyPrimed) {
+    for (const r of ready) copiedIds.add(r.id);
+    copyPrimed = true;
+    return;
+  }
+  const fresh = ready.filter((r) => !copiedIds.has(r.id));
+  for (const r of fresh) copiedIds.add(r.id);
+  const last = fresh[fresh.length - 1];
+  if (!last) return;
+  const s = await loadSettings();
+  if (s.copyOnDone === 'off') return;
+  const md = (last as CaptureJob).markdown as string;
+  const text = s.copyOnDone === 'prompt' ? `Here is a Peel It capture of a component from a live website. Read it fully, then rebuild it exactly, matching the measured Visual Spec values.\n\n${md}` : md;
+  await navigator.clipboard.writeText(text).catch(() => undefined);
+}
 
 watchStop.addEventListener('click', () => {
   if (watchingJobId === null) return;
@@ -621,17 +605,17 @@ watchStop.addEventListener('click', () => {
   });
 });
 
-chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== 'session') return;
-  const touched = Object.keys(changes).some(
-    (key) => key === JOBS_INDEX_KEY || key.startsWith('peel:job:') || key.startsWith('peel:deep-arm:'),
-  );
-  if (touched) void refresh();
+registerSource({
+  kind: 'capture',
+  load: captureEntries,
+  watch: (onChange) => {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'session') return;
+      if (Object.keys(changes).some((key) => key === JOBS_INDEX_KEY || key.startsWith('peel:job:') || key.startsWith('peel:deep-arm:'))) onChange();
+    });
+  },
 });
-
-initNetPanel(() => {
-  hasNetRecordings = !document.querySelector<HTMLElement>('.net-section')?.hidden;
-  void refresh();
-});
-
-void refresh();
+registerNetSource();
+registerDesignSource();
+void initDock();
+void initFeed();

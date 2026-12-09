@@ -81,19 +81,19 @@ const watch: DeepWatch = {
 describe('deep watch rendering', () => {
   it('renders sections 2.9 and 2.10 with the watch evidence', () => {
     const { markdown } = generateMagicMd(shellEvidence(watch));
-    expect(markdown).toContain('### 2.9 DEEP WATCH');
+    expect(markdown).toContain('### 2.9 Live calls');
     expect(markdown).toContain('Calls matched to this component: 1 of 1 observed.');
     expect(markdown).toContain('https://addresssuggest-eu.amazon.com/suggest');
     expect(markdown).toContain('Response body: {"suggestions":["Bengaluru"]}');
     expect(markdown).toContain('Called from: fetchLocation');
-    expect(markdown).toContain('### 2.10 DEEP WATCH');
+    expect(markdown).toContain('### 2.10 Live interaction');
     expect(markdown).toContain('navigator.geolocation.getCurrentPosition');
     expect(markdown).toContain('1 click(s) inside the component');
   });
 
   it('renders the not-run wording without a watch', () => {
     const { markdown } = generateMagicMd(shellEvidence(null));
-    expect(markdown).toContain('### 2.9 DEEP WATCH');
+    expect(markdown).toContain('### 2.9 Live calls');
     expect(markdown).toContain('Not run for this capture.');
   });
 });

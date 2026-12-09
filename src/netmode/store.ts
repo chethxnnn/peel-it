@@ -1,4 +1,4 @@
-import type { NetCall, NetInteraction, NetUiChange } from './types';
+import type { NetCall, NetConsole, NetInteraction, NetShot, NetUiChange } from './types';
 
 /**
  * Network mode storage: IndexedDB in the extension's origin, shared by
@@ -10,8 +10,8 @@ import type { NetCall, NetInteraction, NetUiChange } from './types';
  */
 
 const DB_NAME = 'peel-net';
-const DB_VERSION = 1;
-const STORES = ['calls', 'interactions', 'ui'] as const;
+const DB_VERSION = 2;
+const STORES = ['calls', 'interactions', 'ui', 'console', 'shots'] as const;
 type StoreName = (typeof STORES)[number];
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -64,21 +64,29 @@ async function readSession<T>(store: StoreName, sessionId: string): Promise<T[]>
 export const putCalls = (rows: NetCall[]): Promise<void> => putMany('calls', rows);
 export const putInteractions = (rows: NetInteraction[]): Promise<void> => putMany('interactions', rows);
 export const putUiChanges = (rows: NetUiChange[]): Promise<void> => putMany('ui', rows);
+export const putConsole = (rows: NetConsole[]): Promise<void> => putMany('console', rows);
+export const putShots = (rows: NetShot[]): Promise<void> => putMany('shots', rows);
 
 export async function loadSession(sessionId: string): Promise<{
   calls: NetCall[];
   interactions: NetInteraction[];
   ui: NetUiChange[];
+  console: NetConsole[];
+  shots: NetShot[];
 }> {
-  const [calls, interactions, ui] = await Promise.all([
+  const [calls, interactions, ui, consoleRows, shots] = await Promise.all([
     readSession<NetCall>('calls', sessionId),
     readSession<NetInteraction>('interactions', sessionId),
     readSession<NetUiChange>('ui', sessionId),
+    readSession<NetConsole>('console', sessionId),
+    readSession<NetShot>('shots', sessionId),
   ]);
   calls.sort((a, b) => a.seq - b.seq);
   interactions.sort((a, b) => a.t - b.t);
   ui.sort((a, b) => a.t - b.t);
-  return { calls, interactions, ui };
+  consoleRows.sort((a, b) => a.t - b.t);
+  shots.sort((a, b) => a.t - b.t);
+  return { calls, interactions, ui, console: consoleRows, shots };
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

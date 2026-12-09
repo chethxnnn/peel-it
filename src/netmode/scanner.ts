@@ -1,6 +1,48 @@
 import tokensCss from '../design/tokens.css?inline';
 import scannerCss from './scanner.css?inline';
-import type { NetInteraction, NetOptions, NetScope, NetSessionMeta, NetTarget, NetUiChange } from './types';
+import type { NetInteraction, NetOptions, NetScope, NetSessionMeta, NetTarget, NetUiChange, SessionMode } from './types';
+import { isPeelUi, overlayOpen } from '../shared/own-ui';
+
+export interface PromptDefaults {
+  filter?: string;
+  scope?: NetScope;
+  reload?: 'ask' | 'always' | 'never';
+  includeSecrets?: boolean;
+  consoleLevels?: 'errors' | 'all';
+  ignoreThirdParty?: boolean;
+  strict?: boolean;
+}
+
+const MODE_COPY: Record<SessionMode, { title: string; sub: string; hud: string; start: string }> = {
+  network: {
+    title: 'Network mode',
+    sub: 'Records every request this tab makes while you use the page, in full, and ties each one to what you clicked and what it updated.',
+    hud: 'Recording network',
+    start: 'Start recording',
+  },
+  debug: {
+    title: 'Debug mode',
+    sub: 'Use your app as normal. Peel It records console errors, failed calls, browser issues and your steps, then writes a bug report your AI agent can act on. Press Mark bug when something goes wrong.',
+    hud: 'Debugging',
+    start: 'Start debugging',
+  },
+  combined: {
+    title: 'Combined mode',
+    sub: 'Use the component you peeled. Peel It records what it calls, what it renders and every error, and merges it with the capture into one Master File.',
+    hud: 'Recording behaviour',
+    start: 'Start',
+  },
+  raw: {
+    title: 'Raw mode',
+    sub: 'Records everything with no filter: every request, console message, action and UI change. You get one zip with every format (MD, HAR, OpenAPI, types, Postman, repro test, JSON, screenshots).',
+    hud: 'Recording everything',
+    start: 'Start raw recording',
+  },
+};
+const BUG_GLYPH =
+  '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M6 6.5a3 3 0 0 1 6 0M5 9h8M5.5 6.5h7v4a3.5 3.5 0 0 1-7 0v-4ZM9 7v7M3 6l2 1.5M15 6l-2 1.5M2.5 10h3M15.5 10h-3M3.5 14l2-1.5M14.5 14l-2-1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+const RAW_GLYPH =
+  '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3 4.5h12v9H3zM3 7.5h12M6 4.5v9" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
 
 /**
  * Network mode, the page half (content script):
@@ -32,6 +74,7 @@ let root: HTMLElement | null = null;
 let scanEl: HTMLElement | null = null;
 let tickerEl: HTMLElement | null = null;
 let countEl: HTMLElement | null = null;
+let errEl: HTMLElement | null = null;
 let lastCalls = 0;
 let port: chrome.runtime.Port | null = null;
 let pendingInteractions: NetInteraction[] = [];
@@ -84,22 +127,25 @@ const SEARCH_ICON =
 const GLYPH =
   '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M2 6.5h9.5M8.5 3.5l3 3-3 3M16 11.5H6.5M9.5 8.5l-3 3 3 3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-export function showNetPrompt(onStart: (opts: NetOptions) => Promise<string | null>): void {
+export function showNetPrompt(
+  onStart: (opts: NetOptions) => Promise<string | null>,
+  mode: SessionMode = 'network',
+  defaults: PromptDefaults = {},
+): void {
   const { root: r } = ensureHost();
   if (r.querySelector('.prompt')) return;
+  const copy = MODE_COPY[mode];
   const veil = h('div', 'veil');
   const card = h('div', 'prompt');
   card.setAttribute('role', 'dialog');
-  card.setAttribute('aria-label', 'Peel It Network mode');
+  card.setAttribute('aria-label', `Peel It ${copy.title}`);
+  card.dataset['mode'] = mode;
 
   const head = h('div', 'head');
   const glyph = h('div', 'glyph');
-  glyph.innerHTML = GLYPH;
+  glyph.innerHTML = mode === 'debug' ? BUG_GLYPH : mode === 'raw' ? RAW_GLYPH : GLYPH;
   const titles = h('div', 'titles');
-  titles.append(
-    h('div', 'title', 'Network mode'),
-    h('div', 'sub', 'Records every request this tab makes while you use the page, in full, and ties each one to what you clicked and what it updated.'),
-  );
+  titles.append(h('div', 'title', copy.title), h('div', 'sub', copy.sub));
   head.append(glyph, titles);
 
   const field = h('label', 'field');
@@ -109,7 +155,9 @@ export function showNetPrompt(onStart: (opts: NetOptions) => Promise<string | nu
   input.placeholder = 'Filter (optional) - leave empty to record everything';
   input.spellcheck = false;
   input.autocomplete = 'off';
+  input.value = defaults.filter ?? '';
   field.append(input);
+  const filtered = mode === 'network';
 
   const syntax = h('div', 'syntax');
   for (const sample of ['/api/', 'graphql', '-analytics', 'method:POST', 'type:xhr', 'status:4xx']) {
@@ -122,7 +170,7 @@ export function showNetPrompt(onStart: (opts: NetOptions) => Promise<string | nu
     syntax.append(b);
   }
 
-  let scope: NetScope = 'all';
+  let scope: NetScope = mode === 'network' ? (defaults.scope ?? 'all') : 'all';
   const seg = h('div', 'seg');
   seg.dataset['v'] = scope;
   const thumb = h('div', 'seg-thumb');
@@ -156,8 +204,12 @@ export function showNetPrompt(onStart: (opts: NetOptions) => Promise<string | nu
     toggles.append(label);
     return box;
   };
-  const reload = mkToggle('Reload the page first', 'Includes the calls the page makes while loading', false);
-  const secrets = mkToggle('Include cookies and auth headers', 'Off: their values are withheld, names kept', false);
+  const isLocal = /^(localhost|127\.|0\.0\.0\.0|\[::1\])|\.(test|local|localhost)$/.test(location.hostname);
+  const reloadDefault = defaults.reload === 'always' || (defaults.reload !== 'never' && mode === 'debug' && isLocal);
+  const reload = mkToggle('Reload the page first', 'Includes the calls the page makes while loading', reloadDefault);
+  const allConsole =
+    mode === 'network' ? null : mkToggle('Keep every console message', 'Off: errors and warnings only (less noise)', defaults.consoleLevels === 'all' || mode === 'raw');
+  const secrets = mkToggle('Include cookies and auth headers', 'Off: their values are withheld, names kept', defaults.includeSecrets ?? false);
 
   const error = h('div', 'error');
   error.hidden = true;
@@ -169,13 +221,14 @@ export function showNetPrompt(onStart: (opts: NetOptions) => Promise<string | nu
   cancel.type = 'button';
   const start = h('button', 'btn primary');
   start.type = 'button';
-  start.innerHTML = '<span class="rec"></span>Start recording';
+  start.innerHTML = `<span class="rec"></span>${copy.start}`;
   actions.append(cancel, start);
   foot.append(note, actions);
 
-  card.append(head, field, syntax, seg, toggles, error, foot);
+  if (filtered) card.append(head, field, syntax, seg, toggles, error, foot);
+  else card.append(head, toggles, error, foot);
   r.append(veil, card);
-  requestAnimationFrame(() => input.focus());
+  requestAnimationFrame(() => (filtered ? input.focus() : start.focus()));
 
   const close = (): void => {
     window.removeEventListener('keydown', onKey, true);
@@ -191,10 +244,14 @@ export function showNetPrompt(onStart: (opts: NetOptions) => Promise<string | nu
     start.disabled = true;
     error.hidden = true;
     const failure = await onStart({
-      filter: input.value.trim(),
+      filter: filtered ? input.value.trim() : '',
       scope,
       reload: reload.checked,
       includeSecrets: secrets.checked,
+      mode,
+      consoleLevels: allConsole?.checked ? 'all' : 'errors',
+      ignoreThirdParty: defaults.ignoreThirdParty ?? true,
+      strict: defaults.strict ?? false,
     });
     if (failure !== null) {
       error.textContent = failure;
@@ -241,10 +298,15 @@ export function mountScanner(meta: NetSessionMeta, onStop: () => void, freshPage
   const hud = h('div', 'hud');
   hud.setAttribute('role', 'status');
   const main = h('div', 'hud-main');
+  const mode = meta.options.mode ?? 'network';
   const title = h('div', 'hud-title');
-  title.append('Recording network · ');
+  title.append(`${MODE_COPY[mode].hud} · `);
   countEl = h('span', 'count', `${meta.counts.calls} calls`);
   title.append(countEl);
+  if (mode !== 'network') {
+    errEl = h('span', 'errs', '');
+    title.append(errEl);
+  }
   tickerEl = h('div', 'ticker');
   tickerEl.append(h('span', '', 'Use the page - every request is being captured'));
   main.append(title, tickerEl);
@@ -253,6 +315,36 @@ export function mountScanner(meta: NetSessionMeta, onStop: () => void, freshPage
     const f = h('span', 'hud-filter', meta.options.filter);
     f.title = `Filter: ${meta.options.filter}`;
     hud.append(f);
+  }
+  if (mode !== 'network') {
+    const mark = h('button', 'hud-mark');
+    mark.type = 'button';
+    mark.title = 'Mark this moment as the bug (takes a screenshot)';
+    mark.innerHTML = `${BUG_GLYPH}<span>Mark bug</span>`;
+    const noteBox = h('input', 'hud-note');
+    noteBox.type = 'text';
+    noteBox.placeholder = 'What went wrong? Enter to save';
+    noteBox.hidden = true;
+    for (const t of ['keydown', 'keyup', 'keypress', 'input']) noteBox.addEventListener(t, (e) => e.stopPropagation());
+    noteBox.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        if (e.key === 'Enter' && noteBox.value.trim())
+          void chrome.runtime.sendMessage({ type: 'peel:net-mark-note', note: noteBox.value.trim() }).catch(() => undefined);
+        noteBox.value = '';
+        noteBox.hidden = true;
+      }
+    });
+    mark.addEventListener('click', () => {
+      // Mark first (the screenshot must show the bug, not a note box).
+      void chrome.runtime.sendMessage({ type: 'peel:net-mark', note: '' }).catch(() => undefined);
+      mark.classList.add('done');
+      setTimeout(() => {
+        mark.classList.remove('done');
+        noteBox.hidden = false;
+        noteBox.focus();
+      }, 450);
+    });
+    hud.append(mark, noteBox);
   }
   const stop = h('button', 'hud-stop');
   stop.type = 'button';
@@ -273,6 +365,11 @@ export function mountScanner(meta: NetSessionMeta, onStop: () => void, freshPage
 export function updateScanner(counts: NetSessionMeta['counts'], recent: string[]): void {
   if (scanEl === null) return;
   if (countEl) countEl.textContent = `${counts.calls} call${counts.calls === 1 ? '' : 's'}`;
+  if (errEl) {
+    const e = counts.errors ?? 0;
+    errEl.textContent = e > 0 ? ` · ${e} error${e === 1 ? '' : 's'}` : '';
+    errEl.classList.toggle('has', e > 0);
+  }
   if (counts.calls > lastCalls) {
     lastCalls = counts.calls;
     const flash = h('div', 'flash');
@@ -376,7 +473,9 @@ function actionable(el: Element): Element {
 }
 
 function isOurs(el: EventTarget | null): boolean {
-  return el instanceof Element && (el.id === HOST_ID || el.closest(`#${HOST_ID}`) !== null);
+  // Any Peel It UI (scanner, overlay, chips, toasts), and anything at all while
+  // the peel overlay is open: picking an element is not a user action on the page.
+  return isPeelUi(el) || overlayOpen();
 }
 
 function fieldValue(el: Element): string | null {
@@ -457,7 +556,7 @@ const onKey = (e: KeyboardEvent): void => {
 
 function significant(el: Element): boolean {
   const tag = el.tagName;
-  return !['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE'].includes(tag) && !isOurs(el);
+  return !['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE'].includes(tag) && !isPeelUi(el);
 }
 
 function recordUi(): void {

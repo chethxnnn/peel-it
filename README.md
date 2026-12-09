@@ -11,16 +11,30 @@ install and run REA for a deep investigation; plain chat tools (including
 mobile) follow the REA method embedded in the file over the captured
 evidence. Free, open-source, local: no backend, no API key, no account.
 
-> **Status: v0.9.0 - Network mode, plus the eleven extraction gaps closed (layout rules, states, pseudo-elements, shadow DOM, tall selections, tokens, inline scripts, data vs asset hosts, hex colours and gradients, region context, compact MD).** Click an
-> element to pick exactly that component (ArrowUp climbs to its
-> parent, ArrowDown returns or descends), or drag for a region as
-> before; press **Peel it** and Peel It captures the evidence and
-> generates the Magic MD (one file downloads; the evidence pack
-> stays in the side panel). Captures also carry sprite/image facts
-> (sheet, position and size: the crop coordinates of an icon) and
-> related off-region nodes (hidden templates and mounts tied to the
-> component), on top of the static depth and **Deep Watch** second
-> pass from Phase 2 (see "What Phase 2 adds").
+> **Status: v1.0.0.** Seven modes on one recorder, a redesigned side panel, Settings, first-run setup and agent integrations. See "What v1.0 adds".
+
+## What v1.0 adds
+
+| Mode | What you do | What you get |
+|---|---|---|
+| **Peel** | Click an element or drag a region | Magic MD (short by default, full on request) |
+| **Network** | Use the page while it records | Network MD: plain-language story, API map with TypeScript shapes, auth and data flow |
+| **Debug** | Reproduce the bug, press **Mark bug** | Bug report for AI agents: verdict, ranked causes (measured / likely / possible), console, failed calls with cURL, screenshots, Playwright repro test |
+| **Combined** | Record, then **Peel a component** | Master File: the recording, each component, and which calls fed which component (proven by matching values) |
+| **Design** | One click on any page | DESIGN.md (Google DESIGN.md spec), SKILL.md, tokens.json, tokens.css, Tailwind preset, palette.png |
+| **Raw** | Record | One zip: HAR, OpenAPI 3.1, TypeScript + Zod, Postman, Playwright, JSON, screenshots, every MD |
+| **Learn** | Peel anything | A lesson: the concepts it uses, build-it-in-5-steps, exercises |
+
+Also new:
+
+- **Side panel**: mode dock with a spring-animated pill, live card with rolling counters (calls, errors, failed, KB), Mark bug and Stop, an export sheet for every format, API X-ray (each endpoint copyable as fetch() or cURL), session diff (compare two recordings, e.g. staging vs prod), Rebuild check (drop a screenshot of your rebuild to score it against the design tokens), and a Ctrl K command palette. Keys 1-7 switch modes.
+- **Settings** (right-click the icon > Options): which modes show and their order, auto-download / ask / keep in panel, folder and file-name pattern, short / full / both, extra files, copy-to-clipboard, five themes (system, light, dark, midnight, high contrast), accent, density, text size, motion, glass, recorder defaults, secret masking, blocked sites, shortcuts, export / import / reset.
+- **First-run setup** picks modes and files for your role (builder, learner, designer, API explorer, QA).
+- **AI agents**: one click writes Peel It's instructions into a project for Claude Code, Cursor, Codex (AGENTS.md), Windsurf or Copilot, plus the latest DESIGN.md. `mcp/peel-it-mcp.mjs` is a zero-dependency MCP server that lets any MCP client list, search and read your captures (`claude mcp add peel-it -- node mcp/peel-it-mcp.mjs`).
+- **Icon** with a live badge while recording (call count, or `!n` errors in Debug).
+- **bench/**: a seeded test shop and Playwright end-to-end checks.
+
+Privacy is unchanged: everything runs in the browser; cookie and token values are masked as `<withheld #fingerprint>` unless you opt in. Note for the Web Store listing: `debugger` must stay a required permission (Chrome does not allow it as optional); the listing needs a clear justification for it.
 
 ## Load it (unpacked)
 

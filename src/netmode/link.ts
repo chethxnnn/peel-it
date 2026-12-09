@@ -23,6 +23,15 @@ export interface CallLink {
   /** Index into the interactions array, or null. */
   trigger: number | null;
   triggerReason: string;
+  /**
+   * v1.0: how sure the trigger is.
+   *   measured  the call was sent synchronously while the page handled
+   *             the action (no async hop in its stack, <= 150 ms later)
+   *   inferred  the action is the latest one in the window, reached
+   *             through an async hop (await, Promise.then, a debounce)
+   *   none      no trigger
+   */
+  confidence: 'measured' | 'inferred' | 'none';
   rendered: { ui: number; matched: string[] }[];
   /** UI that changed right after, with no content match (weaker). */
   changedAfter: number[];
@@ -98,8 +107,29 @@ export function linkCalls(
       trigger = i;
       break;
     }
+    // v1.0: a call sent from a repeating timer is polling, not the
+    // user's click, however close in time it lands.
+    const chain = call.initiator?.asyncChain ?? [];
+    const polling = chain.some((d) => /setInterval/i.test(d));
+    const timer = chain.some((d) => /setTimeout|requestAnimationFrame|requestIdleCallback/i.test(d));
+    if (polling) trigger = null;
+    let confidence: CallLink['confidence'] = 'none';
+    if (trigger !== null) {
+      const it = interactions[trigger];
+      const delta = it ? call.startedAt - it.t : Infinity;
+      const sync = call.initiator !== null && call.initiator.type === 'script' && chain.length === 0;
+      confidence = sync && delta <= 150 ? 'measured' : 'inferred';
+      if (call.type === 'Document' && delta <= 400) confidence = 'measured';
+    }
     let triggerReason: string;
-    if (trigger !== null) triggerReason = 'user interaction';
+    if (trigger !== null)
+      triggerReason =
+        confidence === 'measured'
+          ? 'user interaction (measured: sent while the page handled it)'
+          : timer
+            ? 'user interaction (inferred: sent after a timer, such as a debounce)'
+            : 'user interaction (inferred: latest action before the call)';
+    else if (polling) triggerReason = 'repeating timer (setInterval polling)';
     else if (call.type === 'Document') triggerReason = 'page navigation';
     else if (call.initiator?.type === 'parser') triggerReason = 'page load (HTML parser)';
     else if (call.initiator?.type === 'preflight') triggerReason = 'CORS preflight';
@@ -128,6 +158,6 @@ export function linkCalls(
       else if (trigger !== null && change.t - end < 800 && changedAfter.length < 3) changedAfter.push(idx);
     });
     rendered.sort((a, b) => b.matched.length - a.matched.length);
-    return { trigger, triggerReason, rendered: rendered.slice(0, 4), changedAfter };
+    return { trigger, triggerReason, confidence, rendered: rendered.slice(0, 4), changedAfter };
   });
 }

@@ -45,18 +45,18 @@ const PROFILE_SPECS: Record<IntentProfile, ProfileSpec> = {
   },
   FUNCTIONALITY: {
     trigger: '"how does it work", logic, behaviour',
-    weightToward: 'section 2.5/2.6, REA-7 trace, Part A mechanism',
+    weightToward: '2.5, 2.6 and the trace in 3.2',
     weightDown: 'styling detail',
   },
   'UI-DESIGN': {
     trigger: 'look, style, layout, animation',
-    weightToward: 'section 2.2 Visual Spec, tokens, Part B styling',
+    weightToward: '2.2 Visual Spec and 2.4 tokens',
     weightDown: 'network depth',
   },
   BUILD: {
     trigger: '"build this", clone the behaviour, add to my project',
-    weightToward: 'Part B + section 5.3 manifest',
-    weightDown: 'Part A trims to essentials',
+    weightToward: 'the 3.6 blueprint',
+    weightDown: 'long explanation',
   },
   DEBUG: {
     trigger: 'broken, bug, why is it failing',
@@ -65,12 +65,12 @@ const PROFILE_SPECS: Record<IntentProfile, ProfileSpec> = {
   },
   DATA: {
     trigger: 'data, API, where does X come from',
-    weightToward: 'section 2.5/2.6, Table 2 fingerprints, data flow',
+    weightToward: '2.5, 2.6 and the 2.8 backend rows',
     weightDown: 'visuals',
   },
   LEARN: {
     trigger: 'explain, teach me, algorithm??',
-    weightToward: 'Part A plain-language, REA-6 checks',
+    weightToward: 'the 3.5 plain-language story',
     weightDown: 'build detail',
   },
 };
@@ -596,11 +596,11 @@ export function shortNoteText(note: string): string {
 function insertIntentProfileBlock(markdown: string, evidence: Evidence): string {
   const spec = PROFILE_SPECS[evidence.intentProfile];
   const block =
-    `**Selected profile for this capture: ${evidence.intentProfile}** ` +
-    `(trigger: ${spec.trigger}). Weight toward: ${spec.weightToward}. ` +
-    `Weight down: ${spec.weightDown}.`;
+    `**This capture's focus: ${evidence.intentProfile}** ` +
+    `(triggered by: ${spec.trigger}). Lean on: ${spec.weightToward}. ` +
+    `Go light on: ${spec.weightDown}.`;
   return markdown.replace(
-    /(### 1\.2 Intent Profile[^\n]*\n)/,
+    /(### 1\.2 Focus[^\n]*\n)/,
     `$1\n${block}\n`,
   );
 }
@@ -615,37 +615,27 @@ export function generateMagicMd(evidence: Evidence): GeneratedMagicMd {
 }
 
 /**
- * v0.9.0 (gap 11): the compact form of a Magic MD for chat tools.
- * The 27 KB execution manual (section 0), the per-lane investigation
- * program (section 3) and the appendix are swapped for a short router;
- * the capture, all evidence and the answer spec stay intact.
+ * The short edition of a capture for chat tools (format 6). Section 4 (the
+ * working rules) is swapped for five lines; sections 1-3 and 5 stay, so the
+ * numbering has no gaps.
  */
 export function compactMagicMd(markdown: string): string {
-  const s0 = markdown.indexOf('## §0');
-  const s1 = markdown.indexOf('## §1');
-  if (s0 === -1 || s1 === -1 || s1 < s0) return markdown;
-  const router = [
-    '## §0 · HOW TO USE THIS FILE (compact edition)',
+  const s4 = markdown.indexOf('## §4');
+  const s5 = markdown.indexOf('## §5');
+  if (s4 === -1 || s5 === -1 || s5 < s4) return markdown;
+  const rules = [
+    '## §4 · How to work (short edition)',
     '',
-    'You are reading evidence Peel It recorded from a live web page. Work from it, not from guesses.',
+    '1. Answer the question in §1 first, from the evidence in §2.',
+    '2. Tag each claim about how it works **[observed]** (seen in §2), **[inferred]** (reasoned from §2) or **[unknown]**.',
+    '3. To rebuild: reproduce 2.2 (Visual Spec) and 2.4 (styles, layout rules, states, tokens) exactly; take data shapes from 2.6 and 2.9.',
+    '4. Never invent endpoints, keys or libraries that §2 does not show. Values marked withheld were removed on purpose.',
+    '5. End with 3.7: what stays unknown and how confident you are.',
     '',
-    '1. Read §1 (what the user selected and asked) and answer THAT first.',
-    '2. Ground every claim in §2. Tag each claim **[observed]** (seen in §2), **[inferred]** (reasoned from §2) or **[unknown]**.',
-    '3. To rebuild: reproduce §2.2 (Visual Spec) and §2.4b (layout rules, states, pseudo-elements, tokens) exactly; take data shapes from §2.8-§2.9.',
-    '4. Never invent endpoints, keys or libraries that §2 does not show. Values marked withheld were redacted on purpose.',
-    '5. Finish with §6: what stays unknown and how confident you are.',
+    '_Short edition. The full file adds the working modes, method and tag rules._',
     '',
-    '_This is the compact edition. The full file adds the method manual and per-tool investigation lanes._',
+    '---',
     '',
   ].join('\n');
-  let out = markdown.slice(0, s0) + router + markdown.slice(s1);
-  const s3 = out.indexOf('## §3');
-  const s4 = out.indexOf('## §4');
-  if (s3 !== -1 && s4 > s3) out = out.slice(0, s3) + out.slice(s4);
-  const app = out.indexOf('## APPENDIX');
-  if (app !== -1) {
-    const next = out.indexOf('\n## ', app + 5);
-    out = next === -1 ? out.slice(0, app) : out.slice(0, app) + out.slice(next + 1);
-  }
-  return out;
+  return markdown.slice(0, s4) + rules + markdown.slice(s5);
 }

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Peel It practice shop</title>
+<style>
+  :root { --ink:#16181d; --muted:#6b7280; --line:#e7e8ec; --bg:#fafaf8; --card:#fff; --accent:#2f6bff; --radius:14px; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 15px/1.5 Inter, system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:18px 32px; border-bottom:1px solid var(--line); background:var(--card); }
+  .brand { font-weight:700; letter-spacing:-.01em; }
+  .cart { padding:8px 14px; border-radius:999px; background:#f1f2f5; font-weight:600; }
+  main { max-width:960px; margin:0 auto; padding:32px; }
+  .hint { padding:14px 16px; border-radius:var(--radius); background:#eef3ff; color:#1d3a8a; margin-bottom:24px; }
+  form { display:flex; gap:8px; margin-bottom:24px; }
+  input { flex:1; padding:12px 14px; border:1px solid var(--line); border-radius:12px; font:inherit; background:var(--card); }
+  button { padding:12px 18px; border:0; border-radius:12px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:16px; }
+  .card { padding:16px; border-radius:var(--radius); background:var(--card); border:1px solid var(--line); box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .card h3 { margin:0 0 4px; font-size:16px; }
+  .price { color:var(--muted); margin:0 0 12px; }
+  .card button { width:100%; padding:10px; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); padding:10px 16px; border-radius:12px; background:var(--ink); color:#fff; display:none; }
+</style>
+</head>
+<body>
+<header><span class="brand">Practice Shop</span><span class="cart">Cart: <b id="count">0</b></span></header>
+<main>
+  <p class="hint"><b>Try Peel It here.</b> Peel a product card, Record while you search and add to cart (adding fails on purpose, so you get a bug report), or scan the page with Design.</p>
+  <form id="search"><input id="q" value="shoes" aria-label="Search" /><button id="go">Search</button></form>
+  <div class="grid" id="results"></div>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const results = document.getElementById('results');
+const toast = (t) => { const el = document.getElementById('toast'); el.textContent = t; el.style.display = 'block'; setTimeout(() => (el.style.display = 'none'), 2000); };
+async function search(e) {
+  e?.preventDefault();
+  const res = await fetch('api/search.json?q=' + encodeURIComponent(document.getElementById('q').value));
+  const data = await res.json();
+  results.innerHTML = '';
+  for (const p of data.items) {
+    const c = document.createElement('article');
+    c.className = 'card';
+    c.innerHTML = `<h3></h3><p class="price"></p><button class="add">Add to cart</button>`;
+    c.querySelector('h3').textContent = p.title;
+    c.querySelector('.price').textContent = '$' + (p.price / 100).toFixed(2);
+    c.querySelector('.add').addEventListener('click', () => add(p.id));
+    results.append(c);
+  }
+}
+async function add(id) {
+  // The practice bug: the cart endpoint does not exist, and the code reads
+  // .items from the error body anyway.
+  const res = await fetch('api/cart.json', { method: 'POST', body: JSON.stringify({ id }) });
+  const data = await res.json().catch(() => ({}));
+  document.getElementById('count').textContent = data.cart.items.length;
+  toast('Added');
+}
+document.getElementById('search').addEventListener('submit', search);
+search();
+</script>
+</body>
+</html>

@@ -169,9 +169,10 @@ describe('generateMagicMd - structural golden diff', () => {
     for (let i = 0; i < templateHeaders.length; i += 1) {
       const expected = templateHeaders[i] ?? '';
       const actual = generatedHeaders[i] ?? '';
-      if (expected.startsWith('# LENS CAPTURE')) {
+      if (expected.startsWith('# {{')) {
         // The one header whose text is generated (title + question).
-        expect(actual.startsWith('# LENS CAPTURE')).toBe(true);
+        expect(actual.startsWith('# ')).toBe(true);
+        expect(actual).not.toContain('{{');
       } else {
         expect(actual).toBe(expected);
       }
@@ -179,8 +180,7 @@ describe('generateMagicMd - structural golden diff', () => {
   });
 
   it('fills the capture header from the evidence', () => {
-    expect(markdown).toContain('# LENS CAPTURE');
-    expect(markdown).toContain('nav-search');
+    expect(markdown.startsWith('# nav-search - how does it work')).toBe(true);
     expect(markdown).toContain('how does it work');
     expect(markdown).toContain('https://www.amazon.in/');
     expect(markdown).toContain('ISO 2026-11-14T17:39:03.677Z');
@@ -195,11 +195,28 @@ describe('generateMagicMd - structural golden diff', () => {
     expect(markdown.match(/\{\{/g)?.length).toBe(1);
   });
 
-  it('keeps the four lane status-line formats from the static text', () => {
-    expect(markdown).toContain('PEEL STATUS · Lane A · REA live');
-    expect(markdown).toContain('PEEL STATUS · Lane A− · REA unavailable');
-    expect(markdown).toContain('PEEL STATUS · Lane B+ · sandbox analysis');
-    expect(markdown).toContain('PEEL STATUS · Lane B · embedded REA method');
+  it('keeps the three mode status lines from the static text', () => {
+    expect(markdown).toContain('Peel It · terminal ·');
+    expect(markdown).toContain('Peel It · sandbox ·');
+    expect(markdown).toContain('Peel It · chat ·');
+  });
+
+  it('puts data first and rules last, with no internal labels', () => {
+    const i = (h: string): number => markdown.indexOf(h);
+    expect(i('## §1')).toBeLessThan(i('## §2'));
+    expect(i('## §2')).toBeLessThan(i('## §3'));
+    expect(i('## §3')).toBeLessThan(i('## §4'));
+    expect(i('## §4')).toBeLessThan(i('## §5'));
+    for (const bad of ['FINAL', 'v5.1', 'LENS CAPTURE', 'REA-', 'Lane A', 'PEEL STATUS', 'template id']) expect(markdown).not.toContain(bad);
+    // section numbers are contiguous
+    const nums = [...markdown.matchAll(/^## §(\d)/gm)].map((m) => Number(m[1]));
+    expect(nums).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('keeps instructions to about a third of the template', () => {
+    const t = templateRaw;
+    const rules = t.slice(t.indexOf('## §3'));
+    expect(rules.length / t.length).toBeLessThan(0.55);
   });
 });
 
@@ -210,18 +227,18 @@ describe('generateMagicMd - slot fills', () => {
     );
   });
 
-  it('names the selected intent profile in section 1.2', () => {
+  it('names the selected focus in section 1.2', () => {
     expect(markdown).toContain(
-      '**Selected profile for this capture: FUNCTIONALITY**',
+      "**This capture's focus: FUNCTIONALITY**",
     );
-    expect(markdown).toContain('Part A mechanism');
+    expect(markdown).toContain('the trace in 3.2');
   });
 
-  it('fills the Context Bridge with honest defaults, never an invented project', () => {
+  it('fills the destination with honest defaults, never an invented project', () => {
     expect(markdown).toContain(
       'This chat (default: no project was chosen at capture time)',
     );
-    expect(markdown).toContain('**Relationship:** Not specified');
+    expect(markdown).toContain('**Relationship to the site:** Not specified');
     expect(markdown).toContain('Unknown - ask or detect');
   });
 
@@ -266,7 +283,7 @@ describe('generateMagicMd - slot fills', () => {
   it('renders the DEFAULT profile and FULL ANALYSIS for an empty note', () => {
     const empty = generateMagicMd({ ...fixture, note: '', intentProfile: 'DEFAULT' });
     expect(empty.markdown).toContain(
-      '**Selected profile for this capture: DEFAULT**',
+      "**This capture's focus: DEFAULT**",
     );
     expect(empty.markdown).toContain(
       '(no note was typed - the DEFAULT full analysis applies)',

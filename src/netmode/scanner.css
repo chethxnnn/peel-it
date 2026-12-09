@@ -816,3 +816,25 @@
     animation-duration: 1ms !important;
   }
 }
+
+/* v1.0: Debug / Raw HUD additions */
+.hud-title .errs { color: var(--peel-label-secondary); font-variant-numeric: tabular-nums; }
+.hud-title .errs.has { color: var(--peel-live); font-weight: 600; }
+.hud-mark {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 12px; border-radius: 999px;
+  border: 0.5px solid var(--peel-hairline-strong);
+  background: var(--peel-surface); color: var(--peel-label);
+  font: 600 12px/1 var(--peel-font-ui); cursor: pointer;
+  transition: transform 160ms var(--peel-spring), background 160ms;
+}
+.hud-mark:hover { background: var(--peel-surface-2); }
+.hud-mark:active { transform: scale(0.96); }
+.hud-mark svg { width: 15px; height: 15px; color: var(--peel-live); }
+.hud-mark.done { background: var(--peel-bad-bg); color: var(--peel-bad); transform: scale(1.04); }
+.hud-note {
+  height: 30px; width: 220px; padding: 0 12px; border-radius: 999px;
+  border: 0.5px solid var(--peel-hairline-strong); background: var(--peel-surface);
+  color: var(--peel-label); font: 500 12px/1 var(--peel-font-ui); outline: none;
+}
+.hud-note:focus { box-shadow: 0 0 0 3px var(--peel-focus); }

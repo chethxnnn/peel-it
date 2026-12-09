@@ -182,7 +182,7 @@ describe('recordToEntry: a complete job', () => {
     expect(phaseFor(entry.phases, 'Bundles and recipes').detail).toBe(
       '7 bundles searched (2.7 MB); 4 of 21 recipes found',
     );
-    expect(phaseFor(entry.phases, 'Magic MD').detail).toBe(
+    expect(phaseFor(entry.phases, 'Component file').detail).toBe(
       'amazon.in_navsearch_HOW-DOES-IT-WORK.md written',
     );
     for (const phase of entry.phases) {
@@ -235,7 +235,7 @@ describe('recordToEntry: a partial job', () => {
     expect(phaseFor(entry.phases, 'Bundles and recipes').detail).toBe(
       'The recipe pass did not run for this capture',
     );
-    expect(phaseFor(entry.phases, 'Magic MD').detail).toBe(
+    expect(phaseFor(entry.phases, 'Component file').detail).toBe(
       'Not generated; the evidence was saved without the file',
     );
   });

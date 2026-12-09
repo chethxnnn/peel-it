@@ -16,6 +16,7 @@ export default defineConfig({
       // Pages not named in the manifest: the Network mode exporter.
       input: {
         offscreen: 'src/offscreen/offscreen.html',
+        onboarding: 'src/onboarding/index.html',
       },
     },
   },

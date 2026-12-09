@@ -258,9 +258,9 @@ function jobPhases(job: CaptureJob): PhaseRow[] {
 
   rows.push(
     job.markdown !== null && job.mdFileName !== null
-      ? { label: 'Magic MD', detail: `${job.mdFileName} written`, tone: 'ok' }
+      ? { label: 'Component file', detail: `${job.mdFileName} written`, tone: 'ok' }
       : {
-          label: 'Magic MD',
+          label: 'Component file',
           detail: 'Not generated; the evidence was saved without the file',
           tone: 'warn',
         },

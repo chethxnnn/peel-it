@@ -1,11 +1,14 @@
 import { matchesRequest, matchesStatus, parseFilter, type ParsedFilter } from './filter';
 import { maskHeaders } from './headers';
-import { putCalls, putInteractions, putUiChanges } from './store';
+import { putCalls, putConsole, putInteractions, putShots, putUiChanges } from './store';
 import {
   NET_INDEX_KEY,
   netActiveKey,
   netMetaKey,
+  sessionMode,
+  wantsConsole,
   type NetCall,
+  type NetConsole,
   type NetInteraction,
   type NetOptions,
   type NetSessionMeta,
@@ -46,6 +49,14 @@ interface Live {
   recent: string[];
   flushTimer: ReturnType<typeof setTimeout> | null;
   stopping: boolean;
+  /** Child CDP sessions (iframes, workers): sessionId -> "iframe https://..." */
+  targets: Map<string, string>;
+  errors: number;
+  warnings: number;
+  failed: number;
+  shots: number;
+  lastShotAt: number;
+  console: boolean;
 }
 
 const live = new Map<number, Live>();
@@ -85,8 +96,56 @@ function decodeBase64Text(b64: string): string | null {
   }
 }
 
-async function send<T>(tabId: number, method: string, params?: object): Promise<T> {
-  return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
+async function send<T>(tabId: number, method: string, params?: object, sessionId?: string | null): Promise<T> {
+  const target = (sessionId ? { tabId, sessionId } : { tabId }) as chrome.debugger.Debuggee;
+  return (await chrome.debugger.sendCommand(target, method, params)) as T;
+}
+
+/** Calls from child sessions get prefixed ids so they never collide. */
+function key(sid: string | null, id: unknown): string {
+  return sid ? `${sid}|${String(id)}` : String(id);
+}
+
+function rawId(call: NetCall): string {
+  const i = call.requestId.lastIndexOf('|');
+  return i < 0 ? call.requestId : call.requestId.slice(i + 1);
+}
+
+function sidOf(call: NetCall): string | null {
+  const i = call.requestId.lastIndexOf('|');
+  return i < 0 ? null : call.requestId.slice(0, i);
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** Frames "fn (url:line:col)" across async parents, with "(async X)" markers. */
+export function flattenStack(stack: any, max = 12): { frames: string[]; chain: string[]; first: any | null } {
+  const frames: string[] = [];
+  const chain: string[] = [];
+  let first: any | null = null;
+  let node = stack;
+  let depth = 0;
+  while (node && depth < 16) {
+    if (depth > 0) {
+      const d = String(node.description ?? 'async');
+      chain.push(d);
+      if (frames.length < max) frames.push(`(async ${d})`);
+    }
+    for (const f of (node.callFrames ?? []) as any[]) {
+      if (first === null && f.url) first = f;
+      if (frames.length < max) frames.push(`${f.functionName || '(anonymous)'} (${f.url}:${f.lineNumber + 1}:${f.columnNumber + 1})`);
+    }
+    node = node.parent;
+    depth += 1;
+  }
+  return { frames, chain, first };
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+const NOISE = /(^chrome-extension:|googletagmanager|google-analytics|googlesyndication|doubleclick|facebook\.net|connect\.facebook|hotjar|clarity\.ms|segment\.(io|com)|mixpanel|amplitude|fullstory|intercom|adservice|criteo|taboola|outbrain|tiktok\.com\/i18n|snap\.licdn)/i;
+
+export function isThirdPartyNoise(url: string | null, text: string): boolean {
+  if (url && NOISE.test(url)) return true;
+  return /chrome-extension:\/\//.test(text);
 }
 
 async function writeIndex(meta: NetSessionMeta): Promise<void> {
@@ -104,6 +163,21 @@ function scheduleFlush(s: Live): void {
   }, 600);
 }
 
+/** Live icon state: a red count while recording (errors win in Debug). */
+function badge(tabId: number, text: string, color = '#ff453a'): void {
+  try {
+    void chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => undefined);
+    void chrome.action.setBadgeTextColor?.({ tabId, color: '#ffffff' })?.catch(() => undefined);
+    void chrome.action.setBadgeText({ tabId, text }).catch(() => undefined);
+  } catch {
+    // No action API in tests.
+  }
+}
+
+function badgeText(n: number): string {
+  return n >= 1000 ? `${Math.floor(n / 1000)}k` : String(n);
+}
+
 async function pushMeta(s: Live): Promise<void> {
   s.meta.counts = {
     calls: s.seq,
@@ -111,9 +185,14 @@ async function pushMeta(s: Live): Promise<void> {
     bytes: s.bytes,
     interactions: s.interactions,
     uiChanges: s.uiChanges,
+    errors: s.errors,
+    warnings: s.warnings,
+    failed: s.failed,
   };
   s.meta.recent = s.recent.slice(-4);
   await chrome.storage.session.set({ [netMetaKey(s.meta.id)]: s.meta });
+  if (s.errors > 0 && sessionMode(s.meta.options) !== 'network') badge(s.meta.tabId, `!${badgeText(s.errors)}`, '#ff453a');
+  else badge(s.meta.tabId, s.seq > 0 ? badgeText(s.seq) : 'REC', '#ff453a');
   chrome.tabs
     .sendMessage(s.meta.tabId, { type: 'peel:net-tick', counts: s.meta.counts, recent: s.meta.recent })
     .catch(() => undefined);
@@ -140,12 +219,17 @@ async function persist(s: Live, call: NetCall): Promise<void> {
 // -- CDP event handling ---------------------------------------------------
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-async function onEvent(s: Live, method: string, p: any): Promise<void> {
+async function onEvent(s: Live, method: string, p: any, sid: string | null): Promise<void> {
   const tabId = s.meta.tabId;
   const opts = s.meta.options;
+  const rk = key(sid, p?.requestId);
+  if (method.startsWith('Runtime.') || method.startsWith('Log.') || method.startsWith('Audits.') || method.startsWith('Target.')) {
+    await onDebugEvent(s, method, p, sid);
+    return;
+  }
   switch (method) {
     case 'Network.requestWillBeSent': {
-      const id: string = p.requestId;
+      const id: string = rk;
       if (typeof p.wallTime === 'number') s.clockOffsetMs = p.wallTime * 1000 - p.timestamp * 1000;
       const url: string = p.request.url;
       if (/^(data|blob|chrome-extension|about):/.test(url)) return;
@@ -167,7 +251,8 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
       s.seq += 1;
       s.startTs.set(id, p.timestamp);
       const ini = p.initiator ?? {};
-      const frames: any[] = ini.stack?.callFrames ?? [];
+      const flat = flattenStack(ini.stack);
+      const frames: any[] = flat.first ? [flat.first] : [];
       const call: NetCall = {
         sessionId: s.meta.id,
         requestId: id,
@@ -197,18 +282,18 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
           type: ini.type ?? 'other',
           url: ini.url ?? frames[0]?.url ?? null,
           line: typeof ini.lineNumber === 'number' ? ini.lineNumber + 1 : frames[0] ? frames[0].lineNumber + 1 : null,
-          stack: frames
-            .slice(0, 8)
-            .map((f) => `${f.functionName || '(anonymous)'} (${f.url}:${f.lineNumber + 1}:${f.columnNumber + 1})`),
+          stack: flat.frames,
+          asyncChain: flat.chain,
         },
         redirects: [],
         failed: null,
         pageUrl: p.documentURL ?? '',
+        frame: sid ? (s.targets.get(sid) ?? 'child frame') : null,
       };
       s.calls.set(id, call);
       if (p.request.hasPostData && call.requestBody === null) {
         try {
-          const r = await send<{ postData: string }>(tabId, 'Network.getRequestPostData', { requestId: id });
+          const r = await send<{ postData: string }>(tabId, 'Network.getRequestPostData', { requestId: p.requestId }, sid);
           call.requestBody = r.postData;
         } catch {
           call.requestBody = '(request body could not be read)';
@@ -220,35 +305,36 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
     }
     case 'Network.requestWillBeSentExtraInfo': {
       const pairs = headerPairs(p.headers);
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call !== undefined) call.requestHeaders = maskHeaders(pairs, opts.includeSecrets);
-      else if (!s.ignored.has(p.requestId)) s.reqExtra.set(p.requestId, pairs);
+      else if (!s.ignored.has(rk)) s.reqExtra.set(rk, pairs);
       return;
     }
     case 'Network.responseReceivedExtraInfo': {
       const pairs = headerPairs(p.headers);
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call !== undefined && call.status !== null) call.responseHeaders = maskHeaders(pairs, opts.includeSecrets);
-      else if (!s.ignored.has(p.requestId)) s.resExtra.set(p.requestId, pairs);
+      else if (!s.ignored.has(rk)) s.resExtra.set(rk, pairs);
       return;
     }
     case 'Network.responseReceived': {
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call === undefined) return;
       const r = p.response;
       if (!matchesStatus(s.filter, r.status)) {
-        s.calls.delete(p.requestId);
-        s.ignored.add(p.requestId);
+        s.calls.delete(rk);
+        s.ignored.add(rk);
         scheduleFlush(s);
         return;
       }
       call.status = r.status;
+      if (r.status >= 400) s.failed += 1;
       call.statusText = r.statusText ?? '';
       call.protocol = r.protocol ?? null;
       call.remoteAddress = r.remoteIPAddress ? `${r.remoteIPAddress}:${r.remotePort ?? ''}` : null;
       call.mimeType = r.mimeType ?? null;
-      call.responseHeaders = maskHeaders(s.resExtra.get(p.requestId) ?? headerPairs(r.headers), opts.includeSecrets);
-      s.resExtra.delete(p.requestId);
+      call.responseHeaders = maskHeaders(s.resExtra.get(rk) ?? headerPairs(r.headers), opts.includeSecrets);
+      s.resExtra.delete(rk);
       call.cache = r.fromDiskCache
         ? 'disk cache'
         : r.fromServiceWorker
@@ -277,7 +363,7 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
     case 'Network.dataReceived':
       return;
     case 'Network.eventSourceMessageReceived': {
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call === undefined) return;
       (call.sse ??= []).push({
         t: Math.round(p.timestamp * 1000 + s.clockOffsetMs),
@@ -288,9 +374,9 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
       return;
     }
     case 'Network.loadingFinished': {
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call === undefined) return;
-      const startTs = s.startTs.get(p.requestId) ?? p.timestamp;
+      const startTs = s.startTs.get(rk) ?? p.timestamp;
       call.endedAt = Math.round(p.timestamp * 1000 + s.clockOffsetMs);
       call.durationMs = (p.timestamp - startTs) * 1000;
       call.encodedBytes = p.encodedDataLength ?? null;
@@ -306,11 +392,12 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
       return;
     }
     case 'Network.loadingFailed': {
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call === undefined) return;
-      const startTs = s.startTs.get(p.requestId) ?? p.timestamp;
+      const startTs = s.startTs.get(rk) ?? p.timestamp;
       call.endedAt = Math.round(p.timestamp * 1000 + s.clockOffsetMs);
       call.durationMs = (p.timestamp - startTs) * 1000;
+      s.failed += p.canceled ? 0 : 1;
       call.failed = `${p.errorText ?? 'failed'}${p.canceled ? ' (cancelled)' : ''}${p.blockedReason ? ` (blocked: ${p.blockedReason})` : ''}${p.corsErrorStatus ? ` (CORS: ${p.corsErrorStatus.corsError})` : ''}`;
       call.responseNote = 'no body - the request failed';
       s.recent.push(`${call.method} failed ${pathOf(call.url)}`);
@@ -321,14 +408,14 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
     case 'Network.webSocketCreated': {
       const url: string = p.url;
       if (!matchesRequest(s.filter, opts.scope, { url, method: 'GET', type: 'WebSocket' })) {
-        s.ignored.add(p.requestId);
+        s.ignored.add(rk);
         return;
       }
       s.seq += 1;
       const frames: any[] = p.initiator?.stack?.callFrames ?? [];
-      s.calls.set(p.requestId, {
+      s.calls.set(rk, {
         sessionId: s.meta.id,
-        requestId: p.requestId,
+        requestId: rk,
         seq: s.seq,
         url,
         method: 'GET',
@@ -367,14 +454,14 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
       return;
     }
     case 'Network.webSocketWillSendHandshakeRequest': {
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call === undefined) return;
       if (typeof p.wallTime === 'number') call.startedAt = Math.round(p.wallTime * 1000);
       call.requestHeaders = maskHeaders(headerPairs(p.request?.headers), opts.includeSecrets);
       return;
     }
     case 'Network.webSocketHandshakeResponseReceived': {
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call === undefined) return;
       call.status = p.response?.status ?? null;
       call.statusText = p.response?.statusText ?? '';
@@ -383,7 +470,7 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
     }
     case 'Network.webSocketFrameSent':
     case 'Network.webSocketFrameReceived': {
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call === undefined || call.wsFrames === undefined) return;
       if (call.wsFrames.length >= MAX_WS_FRAMES) return;
       call.wsFrames.push({
@@ -395,7 +482,7 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
       return;
     }
     case 'Network.webSocketClosed': {
-      const call = s.calls.get(p.requestId);
+      const call = s.calls.get(rk);
       if (call === undefined) return;
       call.endedAt = Math.round(p.timestamp * 1000 + s.clockOffsetMs);
       call.durationMs = call.endedAt - call.startedAt;
@@ -407,6 +494,184 @@ async function onEvent(s: Live, method: string, p: any): Promise<void> {
   }
 }
 
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function argText(a: any): string {
+  if (a === undefined || a === null) return '';
+  if (a.type === 'string') return String(a.value);
+  if (a.value !== undefined) {
+    try {
+      return typeof a.value === 'object' ? JSON.stringify(a.value) : String(a.value);
+    } catch {
+      return String(a.value);
+    }
+  }
+  if (a.preview?.properties) {
+    const props = (a.preview.properties as any[]).map((x) => `${x.name}: ${x.value ?? x.type}`).join(', ');
+    return a.subtype === 'array' ? `[${props}]` : `{${props}}`;
+  }
+  return String(a.description ?? a.type ?? '');
+}
+
+const LEVEL: Record<string, string> = {
+  error: 'error',
+  assert: 'error',
+  warning: 'warning',
+  warn: 'warning',
+  info: 'info',
+  log: 'log',
+  debug: 'debug',
+  verbose: 'verbose',
+  trace: 'log',
+  dir: 'log',
+  table: 'log',
+};
+
+async function pushConsole(s: Live, row: Omit<NetConsole, 'sessionId' | 'ignored' | 'pageUrl'>): Promise<void> {
+  const opts = s.meta.options;
+  // Runtime.enable replays messages logged before the session started
+  // (and before a reload): they belong to another page life, so skip them.
+  if (row.t < Date.parse(s.meta.startedAt) - 50) return;
+  const important = row.level === 'error' || row.level === 'warning';
+  if (!important && opts.consoleLevels !== 'all') return;
+  const ignored = (opts.ignoreThirdParty ?? true) && isThirdPartyNoise(row.url, row.text);
+  const entry: NetConsole = { ...row, sessionId: s.meta.id, ignored, pageUrl: s.meta.pageUrl };
+  if (!ignored) {
+    if (row.level === 'error') s.errors += 1;
+    if (row.level === 'warning') s.warnings += 1;
+    if (row.level === 'error') s.recent.push(`ERROR ${row.text.split('\n')[0]?.slice(0, 60) ?? ''}`);
+  }
+  await putConsole([entry]).catch(() => undefined);
+  scheduleFlush(s);
+  if (!ignored && row.level === 'error') void shoot(s, `${row.kind}: ${row.text.split('\n')[0]?.slice(0, 120) ?? ''}`);
+}
+
+const MAX_SHOTS = 20;
+
+async function shoot(s: Live, reason: string, force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && (s.shots >= MAX_SHOTS || now - s.lastShotAt < 1500)) return;
+  s.lastShotAt = now;
+  s.shots += 1;
+  try {
+    const r = await send<{ data: string }>(s.meta.tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 60 });
+    await putShots([{ sessionId: s.meta.id, t: now, reason, dataUrl: `data:image/jpeg;base64,${r.data}` }]);
+  } catch {
+    // a screenshot is a bonus; never fail the session for it
+  }
+}
+
+async function enableChild(s: Live, sid: string): Promise<void> {
+  const tabId = s.meta.tabId;
+  await send(tabId, 'Network.enable', { maxTotalBufferSize: 128 * 1024 * 1024, maxResourceBufferSize: 32 * 1024 * 1024 }, sid).catch(() => undefined);
+  await send(tabId, 'Runtime.enable', {}, sid).catch(() => undefined);
+  await send(tabId, 'Runtime.setAsyncCallStackDepth', { maxDepth: 32 }, sid).catch(() => undefined);
+  if (s.console) await send(tabId, 'Log.enable', {}, sid).catch(() => undefined);
+  await send(tabId, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid).catch(() => undefined);
+  await send(tabId, 'Runtime.runIfWaitingForDebugger', {}, sid).catch(() => undefined);
+}
+
+async function onDebugEvent(s: Live, method: string, p: any, sid: string | null): Promise<void> {
+  switch (method) {
+    case 'Target.attachedToTarget': {
+      const info = p.targetInfo ?? {};
+      s.targets.set(p.sessionId, `${info.type ?? 'target'} ${info.url ?? ''}`.trim());
+      await enableChild(s, p.sessionId);
+      return;
+    }
+    case 'Target.detachedFromTarget':
+      return;
+    case 'Runtime.consoleAPICalled': {
+      if (!s.console) return;
+      const flat = flattenStack(p.stackTrace, 8);
+      await pushConsole(s, {
+        t: Math.round(typeof p.timestamp === 'number' ? p.timestamp : Date.now()),
+        kind: 'console',
+        level: LEVEL[p.type] ?? 'log',
+        text: ((p.args ?? []) as any[]).map(argText).join(' ').slice(0, 4000),
+        url: flat.first?.url ?? null,
+        line: flat.first ? flat.first.lineNumber + 1 : null,
+        column: flat.first ? flat.first.columnNumber + 1 : null,
+        stack: flat.frames,
+        source: sid ? `console-api (${s.targets.get(sid) ?? 'child'})` : 'console-api',
+      });
+      return;
+    }
+    case 'Runtime.exceptionThrown': {
+      if (!s.console) return;
+      const d = p.exceptionDetails ?? {};
+      const desc: string = d.exception?.description ?? d.exception?.value ?? d.text ?? 'Uncaught exception';
+      const flat = flattenStack(d.stackTrace, 12);
+      const text = String(desc).split('\n')[0] ?? String(desc);
+      await pushConsole(s, {
+        t: Math.round(typeof p.timestamp === 'number' ? p.timestamp : Date.now()),
+        kind: 'exception',
+        level: 'error',
+        text: `${d.text && !String(desc).startsWith(d.text) && d.text !== 'Uncaught' ? `${d.text} ` : ''}${text}`.slice(0, 4000),
+        url: d.url ?? flat.first?.url ?? null,
+        line: typeof d.lineNumber === 'number' ? d.lineNumber + 1 : null,
+        column: typeof d.columnNumber === 'number' ? d.columnNumber + 1 : null,
+        stack: flat.frames.length > 0 ? flat.frames : String(desc).split('\n').slice(1, 13).map((l) => l.trim().replace(/^at /, '')),
+        source: 'exception',
+      });
+      return;
+    }
+    case 'Log.entryAdded': {
+      if (!s.console) return;
+      const e = p.entry ?? {};
+      const flat = flattenStack(e.stackTrace, 8);
+      await pushConsole(s, {
+        t: Math.round(typeof e.timestamp === 'number' ? e.timestamp : Date.now()),
+        kind: 'log',
+        level: LEVEL[e.level] ?? 'info',
+        text: String(e.text ?? '').slice(0, 4000),
+        url: e.url ?? flat.first?.url ?? null,
+        line: typeof e.lineNumber === 'number' ? e.lineNumber + 1 : null,
+        column: null,
+        stack: flat.frames,
+        source: String(e.source ?? 'other'),
+        requestId: e.networkRequestId ? key(sid, e.networkRequestId) : null,
+      });
+      return;
+    }
+    case 'Audits.issueAdded': {
+      if (!s.console) return;
+      const issue = p.issue ?? {};
+      const details = issue.details ?? {};
+      let reqId: string | null = null;
+      let url: string | null = null;
+      for (const v of Object.values(details) as any[]) {
+        if (v?.request?.requestId) reqId = key(sid, v.request.requestId);
+        if (v?.request?.url) url = v.request.url;
+        if (!url && v?.url) url = v.url;
+      }
+      let detailText = '';
+      try {
+        detailText = JSON.stringify(details).slice(0, 600);
+      } catch {
+        detailText = '';
+      }
+      await pushConsole(s, {
+        t: Date.now(),
+        kind: 'issue',
+        // Generic issues (form attributes, autofill hints) are advice, not faults.
+        level: /^(Generic|LowTextContrast|Quirks|Attribution|Federated|Bounce)/.test(String(issue.code ?? '')) ? 'info' : 'warning',
+        text: `${String(issue.code ?? 'Issue').replace(/Issue$/, '')} issue: ${detailText}`,
+        url,
+        line: null,
+        column: null,
+        stack: [],
+        source: 'issues',
+        requestId: reqId,
+      });
+      return;
+    }
+    default:
+      return;
+  }
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
 async function fetchBody(s: Live, call: NetCall): Promise<void> {
   if (BINARY_TYPES.has(call.type) && !isTextMime(call.mimeType)) {
     call.responseNote = `binary ${call.mimeType ?? call.type.toLowerCase()} (${call.encodedBytes ?? '?'} bytes) - not inlined`;
@@ -417,9 +682,12 @@ async function fetchBody(s: Live, call: NetCall): Promise<void> {
     return;
   }
   try {
-    const r = await send<{ body: string; base64Encoded: boolean }>(s.meta.tabId, 'Network.getResponseBody', {
-      requestId: call.requestId,
-    });
+    const r = await send<{ body: string; base64Encoded: boolean }>(
+      s.meta.tabId,
+      'Network.getResponseBody',
+      { requestId: rawId(call) },
+      sidOf(call),
+    );
     if (r.base64Encoded) {
       const text = decodeBase64Text(r.body);
       if (text !== null && (isTextMime(call.mimeType) || !/[\u0000-\u0008\u000e-\u001f]/.test(text.slice(0, 2000)))) {
@@ -443,11 +711,13 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (source.tabId === undefined) return;
   const s = live.get(source.tabId);
   if (s === undefined) return;
-  void onEvent(s, method, params).catch(() => undefined);
+  const sid = (source as { sessionId?: string }).sessionId ?? null;
+  void onEvent(s, method, params, sid).catch(() => undefined);
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
   if (source.tabId === undefined) return;
+  if ((source as { sessionId?: string }).sessionId) return;
   const s = live.get(source.tabId);
   if (s === undefined || s.stopping) return;
   void stopNetSession(source.tabId, reason === 'canceled_by_user' ? 'Chrome debugging bar was cancelled' : `debugger detached (${reason})`, false);
@@ -479,7 +749,8 @@ export async function startNetSession(
     pageUrl: page.url,
     title: page.title,
     options,
-    counts: { calls: 0, ignored: 0, bytes: 0, interactions: 0, uiChanges: 0 },
+    counts: { calls: 0, ignored: 0, bytes: 0, interactions: 0, uiChanges: 0, errors: 0, warnings: 0, failed: 0 },
+    marks: [],
     recent: [],
     mdFileName: null,
     mdBytes: null,
@@ -512,6 +783,13 @@ export async function startNetSession(
     recent: [],
     flushTimer: null,
     stopping: false,
+    targets: new Map(),
+    errors: 0,
+    warnings: 0,
+    failed: 0,
+    shots: 0,
+    lastShotAt: 0,
+    console: wantsConsole(sessionMode(options)),
   };
   live.set(tabId, s);
   try {
@@ -522,6 +800,17 @@ export async function startNetSession(
     });
     await send(tabId, 'Network.setCacheDisabled', { cacheDisabled: false });
     await send(tabId, 'Page.enable');
+    // v1.0: async stacks make "which action sent this call" measurable,
+    // and auto-attach brings iframes and workers into the recording.
+    await send(tabId, 'Runtime.enable').catch(() => undefined);
+    await send(tabId, 'Runtime.setAsyncCallStackDepth', { maxDepth: 32 }).catch(() => undefined);
+    if (s.console) {
+      await send(tabId, 'Log.enable').catch(() => undefined);
+      await send(tabId, 'Audits.enable').catch(() => undefined);
+    }
+    await send(tabId, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(
+      () => undefined,
+    );
   } catch (err) {
     live.delete(tabId);
     await chrome.debugger.detach({ tabId }).catch(() => undefined);
@@ -549,6 +838,35 @@ export async function recordFromPage(
   scheduleFlush(s);
 }
 
+/** Debug mode: the user says "this is the bug" (screenshot + mark). */
+export async function markBug(tabId: number, note: string): Promise<boolean> {
+  const s = live.get(tabId);
+  if (s === undefined) return false;
+  (s.meta.marks ??= []).push({ t: Date.now(), note: note.slice(0, 500) });
+  s.recent.push('BUG MARKED');
+  await shoot(s, `bug mark${note ? `: ${note.slice(0, 100)}` : ''}`, true);
+  await pushMeta(s);
+  return true;
+}
+
+export async function noteLastMark(tabId: number, note: string): Promise<boolean> {
+  const s = live.get(tabId);
+  const last = s?.meta.marks?.at(-1);
+  if (s === undefined || last === undefined) return false;
+  last.note = note.slice(0, 500);
+  await pushMeta(s);
+  return true;
+}
+
+/** Combined mode: tie a finished peel on this tab to its recording. */
+export async function linkPeel(tabId: number, peel: { jobId: string; at: number; title: string }): Promise<boolean> {
+  const s = live.get(tabId);
+  if (s === undefined || s.stopping) return false;
+  s.meta.peels = [...(s.meta.peels ?? []), peel].slice(-20);
+  await pushMeta(s);
+  return true;
+}
+
 export async function stopNetSession(tabId: number, reason: string | null, detach = true): Promise<NetSessionMeta | null> {
   const s = live.get(tabId);
   if (s === undefined || s.stopping) return s?.meta ?? null;
@@ -569,9 +887,19 @@ export async function stopNetSession(tabId: number, reason: string | null, detac
   }
   if (detach) await chrome.debugger.detach({ tabId }).catch(() => undefined);
   live.delete(tabId);
+  badge(tabId, '', '#1f8a3d');
   if (s.flushTimer !== null) clearTimeout(s.flushTimer);
   s.meta.endedAt = new Date().toISOString();
-  s.meta.counts = { calls: s.seq, ignored: s.ignored.size, bytes: s.bytes, interactions: s.interactions, uiChanges: s.uiChanges };
+  s.meta.counts = {
+    calls: s.seq,
+    ignored: s.ignored.size,
+    bytes: s.bytes,
+    interactions: s.interactions,
+    uiChanges: s.uiChanges,
+    errors: s.errors,
+    warnings: s.warnings,
+    failed: s.failed,
+  };
   s.meta.recent = s.recent.slice(-4);
   s.meta.error = reason !== null && reason !== 'stopped' ? `Stopped: ${reason}.` : null;
   await chrome.storage.session.remove(netActiveKey(tabId));

@@ -1,6 +1,16 @@
 import { fmtBytes, networkMdFileName, renderNetworkMd } from '../netmode/render';
+import { renderDebugMd } from '../netmode/render-debug';
+import { rawZip } from '../netmode/raw';
 import { deleteSession, loadSession } from '../netmode/store';
-import { NET_INDEX_KEY, netMetaKey, type NetCall, type NetSessionMeta } from '../netmode/types';
+import { NET_INDEX_KEY, netMetaKey, sessionMode, type NetCall, type NetSessionMeta } from '../netmode/types';
+import { toCurl, toFetch, toHar, toOpenApi, toPlaywright, toPostman, toTypes } from '../analysis/exports';
+import { buildApiMap, endpointLabel } from '../analysis/api-map';
+import { diffSessions, renderDiffMd } from '../analysis/diff';
+import { renderMasterMd, renderShortReport, type LinkedPeel } from '../analysis/master';
+import { loadSettings } from '../shared/settings';
+import { deliver, siteOf } from '../shared/output';
+import { jobStorageKey, type CaptureJob } from '../shared/evidence';
+import { copyBar, moreFiles, registerSource, type FeedEntry } from './feed';
 
 /**
  * Side panel, Network mode half (v0.9.0): the live banner while a
@@ -22,20 +32,8 @@ const ICON = {
   chevron: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
-const banner = $<HTMLElement>('.net-banner');
-const bannerMeta = $<HTMLElement>('.net-banner-meta');
-const bannerStop = $<HTMLButtonElement>('.net-stop');
-const section = $<HTMLElement>('.net-section');
-const list = $<HTMLUListElement>('.net-list');
-const count = $<HTMLElement>('.net-count');
-const startBtn = $<HTMLButtonElement>('.net-start');
-
-const expanded = new Set<string>();
-const seen = new Set<string>();
 const callCache = new Map<string, NetCall[]>();
-const lastStatus = new Map<string, string>();
-let first = true;
-let recordingTab: number | null = null;
+let allMetas: NetSessionMeta[] = [];
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -66,15 +64,179 @@ async function loadMetas(): Promise<NetSessionMeta[]> {
     .reverse();
 }
 
+async function linkedPeels(meta: NetSessionMeta): Promise<LinkedPeel[]> {
+  const list = meta.peels ?? [];
+  if (list.length === 0) return [];
+  const got = await chrome.storage.session.get(list.map((p) => jobStorageKey(p.jobId)));
+  return list
+    .map((p) => {
+      const job = got[jobStorageKey(p.jobId)] as CaptureJob | undefined;
+      return job?.markdown ? { ...p, markdown: job.markdown, digest: job.evidence.domDigest?.rendered ?? '' } : null;
+    })
+    .filter((x): x is LinkedPeel => x !== null);
+}
+
+/** Short edition (about 3 KB): the bug first when something failed, otherwise the API map. */
+async function shortMd(meta: NetSessionMeta): Promise<string> {
+  const data = await loadSession(meta.id);
+  return renderShortReport({ meta, ...data }, await linkedPeels(meta));
+}
+
+/** The full file for a session's mode: full report, bug report or calls. */
 async function buildMd(meta: NetSessionMeta): Promise<string> {
   const data = await loadSession(meta.id);
-  return renderNetworkMd({ meta, ...data });
+  const bundle = { meta, ...data };
+  const mode = sessionMode(meta.options);
+  const peels = await linkedPeels(meta);
+  if (mode === 'combined' || peels.length > 0) return renderMasterMd(bundle, peels);
+  if (mode === 'debug') return renderDebugMd(bundle);
+  return renderNetworkMd(bundle, { length: 'short' });
+}
+
+
+async function save(meta: NetSessionMeta, data: BlobPart, type: string, suffix: string): Promise<void> {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const base = networkMdFileName(meta).replace(/\.md$/, '');
+  try {
+    await deliver(url, `${base}${suffix}`, { explicit: true, site: siteOf(meta.pageUrl) });
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}
+
+/** Every format a recording can become, on demand. */
+function exportSheet(meta: NetSessionMeta): HTMLElement {
+  const wrap = el('div', 'xsheet');
+  const md = 'text/markdown;charset=utf-8';
+  const json = 'application/json';
+  const items: [string, string, () => Promise<void>][] = [
+    ['Bug report', '.md for an AI agent', async () => save(meta, renderDebugMd({ meta, ...(await loadSession(meta.id)) }), md, '-bug-report.md')],
+    ['Calls', 'short, fits a chat', async () => save(meta, renderNetworkMd({ meta, ...(await loadSession(meta.id)) }, { length: 'short' }), md, '.md')],
+    ['Calls (full)', 'every byte', async () => save(meta, renderNetworkMd({ meta, ...(await loadSession(meta.id)) }), md, '-full.md')],
+    ['HAR', 'DevTools, Charles', async () => save(meta, toHar(meta, (await loadSession(meta.id)).calls), json, '.har')],
+    ['OpenAPI 3.1', 'spec of every endpoint', async () => save(meta, toOpenApi(meta, (await loadSession(meta.id)).calls), json, '-openapi.json')],
+    ['TypeScript', 'types + Zod', async () => save(meta, toTypes(meta, (await loadSession(meta.id)).calls), 'text/plain', '-types.ts')],
+    ['Postman', 'collection', async () => save(meta, toPostman(meta, (await loadSession(meta.id)).calls), json, '-postman.json')],
+    ['Playwright', 'repro test', async () => save(meta, toPlaywright(meta, (await loadSession(meta.id)).interactions, meta.marks ?? []), 'text/plain', '-repro.spec.ts')],
+    ['Raw zip', 'everything', async () => save(meta, rawZip({ meta, ...(await loadSession(meta.id)) }) as BlobPart, 'application/zip', '-raw.zip')],
+  ];
+  if ((meta.peels ?? []).length > 0 || sessionMode(meta.options) === 'combined') {
+    items.unshift(['Full report', 'UI + network, linked', async () => save(meta, renderMasterMd({ meta, ...(await loadSession(meta.id)) }, await linkedPeels(meta)), md, '-master.md')]);
+  }
+  for (const [label, sub, run] of items) {
+    const b = el('button', 'xbtn');
+    b.type = 'button';
+    b.append(el('b', '', label), el('span', '', sub));
+    b.addEventListener('click', () => {
+      b.classList.add('is-busy');
+      void run().then(
+        () => {
+          b.classList.remove('is-busy');
+          b.classList.add('is-done');
+          window.setTimeout(() => b.classList.remove('is-done'), 1200);
+        },
+        () => {
+          b.classList.remove('is-busy');
+          b.classList.add('is-failed');
+          window.setTimeout(() => b.classList.remove('is-failed'), 1400);
+        },
+      );
+    });
+    wrap.append(b);
+  }
+  return wrap;
+}
+
+/** API X-ray: the endpoints behind the page, each one copyable as code. */
+function xray(meta: NetSessionMeta, calls: NetCall[]): HTMLElement {
+  const eps = buildApiMap(calls, meta.pageUrl);
+  const box = el('details', 'xray');
+  const sum = el('summary', '', `API X-ray · ${eps.length} endpoint${eps.length === 1 ? '' : 's'}`);
+  box.append(sum);
+  if (eps.length === 0) {
+    box.append(el('p', 'calls-empty', 'No API calls (JSON, GraphQL, RPC) in this recording.'));
+    return box;
+  }
+  for (const ep of eps.slice(0, 60)) {
+    const r = el('div', 'ep');
+    const st = Object.keys(ep.statuses).sort().join(' ');
+    const bad = Object.keys(ep.statuses).some((k) => Number(k) >= 400) || ep.failures > 0;
+    r.append(el('span', 'call-method', ep.method), el('span', 'ep-path', endpointLabel(ep).replace(/^\S+\s/, '')), el('span', `call-status tone-${bad ? 'bad' : 'ok'}`, st || '…'));
+    const meta2 = [
+      `${ep.seqs.length}×`,
+      ep.avgMs !== null ? `${Math.round(ep.avgMs)} ms` : '',
+      ep.auth.length > 0 ? `auth: ${ep.auth.join(', ')}` : '',
+      ep.query.length > 0 ? `query: ${ep.query.map((q) => q.name).join(', ')}` : '',
+      ep.bodyFields.length > 0 ? `body: ${ep.bodyFields.map((q) => q.name).join(', ')}` : '',
+    ].filter(Boolean);
+    const sub = el('div', 'ep-sub', meta2.join(' · '));
+    const acts = el('div', 'ep-acts');
+    const example = calls.find((c) => c.seq === ep.exampleSeq) ?? calls.find((c) => c.seq === ep.seqs[0]);
+    if (example) {
+      for (const [label, fn] of [
+        ['fetch()', toFetch],
+        ['cURL', toCurl],
+      ] as const) {
+        const b = el('button', 'mini', label);
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          void navigator.clipboard.writeText(fn(example)).then(
+            () => flash(b, true),
+            () => flash(b, false),
+          );
+        });
+        acts.append(b);
+      }
+    }
+    const item = el('div', 'ep-item');
+    item.append(r, sub, acts);
+    box.append(item);
+  }
+  return box;
+}
+
+/** Compare this recording with another one (e.g. staging vs prod). */
+function diffRow(meta: NetSessionMeta): HTMLElement | null {
+  const others = allMetas.filter((m) => m.id !== meta.id && m.status === 'done');
+  if (others.length === 0) return null;
+  const row = el('div', 'diff-row');
+  const sel = el('select', 'diff-select');
+  for (const o of others) {
+    const opt = el('option', '', `${o.title || host(o.pageUrl)} · ${new Date(o.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+    opt.value = o.id;
+    sel.append(opt);
+  }
+  const go = el('button', 'btn btn-quiet', 'Compare');
+  go.type = 'button';
+  go.addEventListener('click', () => {
+    const other = others.find((o) => o.id === sel.value);
+    if (!other) return;
+    void (async () => {
+      const a = { meta: other, calls: (await loadSession(other.id)).calls };
+      const b = { meta, calls: (await loadSession(meta.id)).calls };
+      await save(meta, renderDiffMd(other, meta, diffSessions(a, b)), 'text/markdown;charset=utf-8', '-diff.md');
+    })().then(
+      () => flash(go, true),
+      () => flash(go, false),
+    );
+  });
+  row.append(el('span', 'diff-label', 'Compare with'), sel, go);
+  return row;
 }
 
 function duration(meta: NetSessionMeta): string {
   const end = meta.endedAt !== null ? Date.parse(meta.endedAt) : Date.now();
   const s = Math.max(0, Math.round((end - Date.parse(meta.startedAt)) / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+/** The feed groups by site name, without port or www. */
+function siteName(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
 }
 
 function host(url: string): string {
@@ -128,200 +290,109 @@ function callRows(calls: NetCall[], pageUrl: string): HTMLElement {
   return wrap;
 }
 
-function card(meta: NetSessionMeta, index: number): HTMLLIElement {
-  const item = el('li', 'card net-card');
-  item.dataset.state = meta.status;
-  if (!seen.has(meta.id)) {
-    item.classList.add(first ? 'enter-soft' : 'enter');
-    item.style.setProperty('--stagger', String(first ? Math.min(index, 6) : 0));
-    seen.add(meta.id);
-  }
-  const open = expanded.has(meta.id);
-  const head = el('button', 'card-head');
-  head.type = 'button';
-  head.setAttribute('aria-expanded', String(open));
-  const thumb = el('span', 'thumb thumb-net');
-  thumb.innerHTML = ICON.net;
-  if (meta.status === 'recording') thumb.classList.add('is-live');
-  const main = el('span', 'card-main');
-  main.append(el('span', 'card-title', meta.title || host(meta.pageUrl)));
-  const parts = [
-    host(meta.pageUrl),
-    `${meta.counts.calls} call${meta.counts.calls === 1 ? '' : 's'}`,
-    fmtBytes(meta.counts.bytes),
-    duration(meta),
-  ];
-  main.append(el('span', 'card-meta', parts.join(' · ')));
-  if (meta.options.filter.trim() !== '') main.append(el('span', 'card-note mono', `filter: ${meta.options.filter}`));
-  const side = el('span', 'card-side');
-  const chip =
-    meta.status === 'recording'
-      ? ['Recording', 'chip-live']
-      : meta.status === 'stopping'
-        ? ['Writing', 'chip-working']
-        : meta.error !== null && meta.mdFileName === null
-          ? ['Saved', 'chip-partial']
-          : ['Ready', 'chip-ready'];
-  side.append(el('span', `chip ${chip[1]}`, chip[0]));
-  const chev = el('span', 'chev');
-  chev.innerHTML = ICON.chevron;
-  side.append(chev);
-  head.append(thumb, main, side);
-  item.append(head);
-  if (meta.error !== null) item.append(el('p', 'card-error', meta.error));
-
-  const outer = el('div', 'reveal');
-  outer.dataset.open = String(open);
-  const inner = el('div', 'reveal-inner');
-  outer.append(inner);
-  const body = el('div', 'card-body');
-  inner.append(body);
-  item.append(outer);
-
-  const fill = async (): Promise<void> => {
-    body.replaceChildren();
-    if (meta.status !== 'recording' && meta.status !== 'stopping') {
-      const bar = el('div', 'actions');
-      const copy = el('button', 'btn btn-primary btn-wide');
-      copy.type = 'button';
-      copy.innerHTML = `${ICON.copy}<span>Copy Network MD</span>`;
-      copy.addEventListener('click', () => {
-        void buildMd(meta)
-          .then((md) => navigator.clipboard.writeText(md))
-          .then(
-            () => flash(copy, true, 'Copied'),
-            () => flash(copy, false),
-          );
-      });
-      const dl = el('button', 'btn btn-icon');
-      dl.type = 'button';
-      dl.title = 'Download the .md';
-      dl.setAttribute('aria-label', 'Download the .md');
-      dl.innerHTML = ICON.download;
-      dl.addEventListener('click', () => {
-        void buildMd(meta)
-          .then(async (md) => {
-            const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
-            await chrome.downloads.download({ url, filename: meta.mdFileName ?? networkMdFileName(meta), saveAs: false });
-            window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-          })
-          .then(
-            () => flash(dl, true),
-            () => flash(dl, false),
-          );
-      });
-      const del = el('button', 'btn btn-icon');
-      del.type = 'button';
-      del.title = 'Delete this recording';
-      del.setAttribute('aria-label', 'Delete this recording');
-      del.innerHTML = ICON.trash;
-      del.addEventListener('click', () => {
-        void (async () => {
-          await deleteSession(meta.id);
-          const got = await chrome.storage.session.get(NET_INDEX_KEY);
-          const ids = (Array.isArray(got[NET_INDEX_KEY]) ? (got[NET_INDEX_KEY] as string[]) : []).filter((x) => x !== meta.id);
-          await chrome.storage.session.set({ [NET_INDEX_KEY]: ids });
-          await chrome.storage.session.remove(netMetaKey(meta.id));
-        })();
-      });
-      bar.append(copy, dl, del);
-      body.append(bar);
-      if (meta.mdFileName !== null) {
-        body.append(el('p', 'fine-print', `Saved to Downloads as ${meta.mdFileName}${meta.mdBytes !== null ? ` (${fmtBytes(meta.mdBytes)})` : ''}.`));
-      }
-    } else {
-      body.append(el('p', 'fine-print', 'Recording. Use the page; calls appear here when you stop.'));
-    }
-    let calls = callCache.get(meta.id);
-    if (calls === undefined && meta.status === 'done') {
-      calls = (await loadSession(meta.id)).calls;
-      callCache.set(meta.id, calls);
-    }
-    if (calls !== undefined) body.append(callRows(calls, meta.pageUrl));
+/** The detail page body for one recording. */
+async function recordingDetail(meta: NetSessionMeta): Promise<HTMLElement> {
+  const body = el('div', 'detail detail-recording');
+  if (meta.options.filter.trim() !== '') body.append(el('p', 'detail-note mono', `filter: ${meta.options.filter}`));
+  if (meta.error !== null) body.append(el('p', 'card-error', meta.error));
+  const facts = el('div', 'facts');
+  const fact = (n: string, l: string, tone = ''): void => {
+    const f = el('div', `fact ${tone}`);
+    f.append(el('b', '', n), el('span', '', l));
+    facts.append(f);
   };
-  if (open) void fill();
-
-  head.addEventListener('click', () => {
-    const next = !expanded.has(meta.id);
-    if (next) {
-      expanded.add(meta.id);
-      void fill();
-    } else expanded.delete(meta.id);
-    outer.classList.add('animating');
-    outer.dataset.open = String(next);
-    head.setAttribute('aria-expanded', String(next));
-    window.setTimeout(() => outer.classList.remove('animating'), 520);
-  });
-  return item;
-}
-
-export async function refreshNet(): Promise<boolean> {
-  try {
-    return await renderNet();
-  } catch (err) {
-    console.error('Peel It panel: network list failed to render', err);
-    return false;
-  }
-}
-
-async function renderNet(): Promise<boolean> {
-  const metas = await loadMetas();
-  const live = metas.find((m) => m.status === 'recording' || m.status === 'stopping') ?? null;
-  recordingTab = live?.tabId ?? null;
-  banner.hidden = live === null;
-  if (live !== null) {
-    bannerMeta.textContent =
-      live.status === 'stopping'
-        ? 'Writing the file…'
-        : `${host(live.pageUrl)} · ${live.counts.calls} call${live.counts.calls === 1 ? '' : 's'} · ${fmtBytes(live.counts.bytes)}${live.recent.length > 0 ? ` · ${live.recent[live.recent.length - 1]}` : ''}`;
-    bannerStop.disabled = live.status === 'stopping';
-  }
-  startBtn.disabled = live !== null;
-  for (const m of metas) {
-    // A recording that just finished opens itself: its file is the result.
-    const before = lastStatus.get(m.id);
-    if (m.status === 'done' && before !== undefined && before !== 'done') expanded.add(m.id);
-    if (!seen.has(m.id) && !first && m.status === 'done') expanded.add(m.id);
-    lastStatus.set(m.id, m.status);
-    // A finished session that was open while recording reloads its calls.
-    if (m.status === 'done' && !callCache.has(m.id) && expanded.has(m.id)) callCache.delete(m.id);
-  }
-  section.hidden = metas.length === 0;
-  count.textContent = `${metas.length} ${metas.length === 1 ? 'recording' : 'recordings'}`;
-  list.replaceChildren(...metas.map((m, i) => card(m, i)));
-  first = false;
-  return metas.length > 0;
-}
-
-export function initNetPanel(onChange: () => void): void {
-  startBtn.addEventListener('click', () => {
-    void chrome.runtime
-      .sendMessage({ type: 'peel:net-open' })
-      .then((res: unknown) => {
-        const r = res as { ok?: boolean; error?: string | null } | undefined;
-        if (r && r.ok === false && r.error) {
-          startBtn.title = r.error;
-          startBtn.classList.add('is-failed');
-          window.setTimeout(() => startBtn.classList.remove('is-failed'), 1600);
-        }
-      })
-      .catch(() => undefined);
-  });
-  bannerStop.addEventListener('click', () => {
-    bannerStop.disabled = true;
-    bannerStop.textContent = 'Stopping…';
-    void chrome.runtime
-      .sendMessage({ type: 'peel:net-stop', tabId: recordingTab ?? undefined })
-      .catch(() => undefined)
-      .finally(() => {
-        bannerStop.textContent = 'Stop';
-      });
-  });
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'session') return;
-    if (Object.keys(changes).some((k) => k === NET_INDEX_KEY || k.startsWith('peel:net:'))) {
-      void refreshNet().then(onChange);
+  fact(String(meta.counts.calls), meta.counts.calls === 1 ? 'call' : 'calls');
+  fact(String(meta.counts.errors ?? 0), 'errors', (meta.counts.errors ?? 0) > 0 ? 'tone-bad' : '');
+  fact(String(meta.counts.failed ?? 0), 'failed', (meta.counts.failed ?? 0) > 0 ? 'tone-bad' : '');
+  fact(fmtBytes(meta.counts.bytes), duration(meta));
+  body.append(facts);
+  if (meta.status !== 'recording' && meta.status !== 'stopping') {
+    const s = await loadSettings();
+    const base = networkMdFileName(meta).replace(/\.md$/, '');
+    body.append(
+      copyBar({
+        short: () => shortMd(meta),
+        full: () => buildMd(meta),
+        fileName: (len) => `${base}${len === 'short' ? '-report' : '-full-report'}.md`,
+        site: siteOf(meta.pageUrl),
+        defaultLength: s.mdLength === 'full' ? 'full' : 'short',
+        hint: {
+          short: (meta.counts.errors ?? 0) + (meta.counts.failed ?? 0) > 0 ? 'the bug first' : 'the API map',
+          full: (meta.peels?.length ?? 0) > 0 || sessionMode(meta.options) === 'combined' ? 'every call, body and component' : 'every call and body',
+        },
+      }),
+    );
+    if (meta.mdFileName !== null) {
+      body.append(el('p', 'fine-print', `Saved as ${meta.mdFileName}${meta.mdBytes !== null ? ` (${fmtBytes(meta.mdBytes)})` : ''}.`));
     }
+    const extra = el('div', 'more-files-body');
+    extra.append(exportSheet(meta));
+    const d = diffRow(meta);
+    if (d) extra.append(d);
+    body.append(moreFiles(extra));
+  } else {
+    body.append(el('p', 'fine-print', 'Recording. Use the page; calls appear here when you stop.'));
+  }
+  let calls = callCache.get(meta.id);
+  if (calls === undefined && meta.status === 'done') {
+    calls = (await loadSession(meta.id)).calls;
+    callCache.set(meta.id, calls);
+  }
+  if (calls !== undefined) body.append(xray(meta, calls), callRows(calls, meta.pageUrl));
+  return body;
+}
+
+function recordingLine(meta: NetSessionMeta): string {
+  const calls = `${meta.counts.calls} call${meta.counts.calls === 1 ? '' : 's'}`;
+  if (meta.status === 'recording') return `Recording · ${calls}`;
+  if (meta.status === 'stopping') return 'Writing your files…';
+  if (meta.error !== null && meta.mdFileName === null) return meta.error;
+  const errs = (meta.counts.errors ?? 0) + (meta.counts.failed ?? 0);
+  const peels = meta.peels?.length ?? 0;
+  const parts = [errs > 0 ? `Bug report · ${errs} problem${errs === 1 ? '' : 's'}` : `API map · ${calls}`];
+  if (peels > 0) parts.push(`${peels} component${peels === 1 ? '' : 's'}`);
+  parts.push(duration(meta));
+  return parts.join(' · ');
+}
+
+async function removeRecording(meta: NetSessionMeta): Promise<void> {
+  await deleteSession(meta.id);
+  const got = await chrome.storage.session.get(NET_INDEX_KEY);
+  const ids = (Array.isArray(got[NET_INDEX_KEY]) ? (got[NET_INDEX_KEY] as string[]) : []).filter((x) => x !== meta.id);
+  await chrome.storage.session.set({ [NET_INDEX_KEY]: ids });
+  await chrome.storage.session.remove(netMetaKey(meta.id));
+}
+
+async function recordingEntries(): Promise<FeedEntry[]> {
+  const metas = await loadMetas();
+  allMetas = metas;
+  for (const m of metas) if (m.status === 'done' && callCache.has(m.id) && callCache.get(m.id)?.length !== m.counts.calls) callCache.delete(m.id);
+  return metas.map((meta) => ({
+    key: `recording:${meta.id}`,
+    kind: 'recording' as const,
+    site: siteName(meta.pageUrl),
+    title: meta.title || host(meta.pageUrl),
+    line: recordingLine(meta),
+    at: Date.parse(meta.startedAt) || Date.now(),
+    state: meta.status === 'recording' ? ('live' as const) : meta.status === 'stopping' ? ('working' as const) : meta.error !== null && meta.mdFileName === null ? ('partial' as const) : ('ready' as const),
+    thumb: {},
+    sig: `${meta.status}|${meta.counts.calls}|${meta.peels?.length ?? 0}|${meta.mdFileName ?? ''}`,
+    copy: async () => ((await loadSettings()).mdLength === 'full' ? buildMd(meta) : shortMd(meta)),
+    copyLabel: 'Copy for AI',
+    detail: () => recordingDetail(meta),
+    remove: () => removeRecording(meta),
+  }));
+}
+
+export function registerNetSource(): void {
+  registerSource({
+    kind: 'recording',
+    load: recordingEntries,
+    watch: (onChange) => {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'session') return;
+        if (Object.keys(changes).some((k) => k === NET_INDEX_KEY || k.startsWith('peel:net:'))) onChange();
+      });
+    },
   });
-  void refreshNet().then(onChange);
 }

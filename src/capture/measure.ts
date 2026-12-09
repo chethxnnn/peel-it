@@ -256,7 +256,7 @@ export function measureSelection(selection: Rect, scope?: Element | null): Measu
   const walk: DeepWalkStats = { shadowRoots: 0, frames: 0, blockedFrames: 0 };
   for (const item of deepElements(document.body, walk)) {
     const el = item.el as HTMLElement;
-    if (el.id === 'peel-it-overlay-host' || el.id === 'peel-it-net-host') continue;
+    if (el.id.startsWith('peel-it-')) continue;
     if (SKIP_TAGS.has(el.tagName.toUpperCase())) continue;
     if (scope != null && !composedContains(scope, el)) continue;
     const rect = deepRect(item);

@@ -1,5 +1,6 @@
 import { RECIPES, componentRecipes, extractApiOrigins, runRecipes, type CorpusFile } from '../capture/recipes';
-import { generateMagicMd } from '../generate/generate';
+import { compactMagicMd, generateMagicMd } from '../generate/generate';
+import { lessonFileName, toLesson } from '../generate/lesson';
 import {
   JOBS_INDEX_KEY,
   isCaptureStub,
@@ -43,9 +44,16 @@ import {
   type RawDeepRecord,
 } from '../deep/shape';
 import { scrubTokenLike } from '../capture/redact';
+import { deliver, siteOf, textDataUrl } from '../shared/output';
+import { dataUrlBytes, zip } from '../shared/zip';
+import type { TokenSet } from '../design-system/build';
+import { isBlockedHost, loadSettings } from '../shared/settings';
 import { summarizeInteractions, type RawInteractionLog } from '../deep/interactions';
 import {
   activeNetSession,
+  linkPeel,
+  markBug,
+  noteLastMark,
   recordFromPage,
   setNetExporter,
   startNetSession,
@@ -81,7 +89,10 @@ const MENU_ID = 'peel-it-capture';
 const PANEL_MENU_ID = 'peel-it-open-panel';
 const TOGGLE_MESSAGE: ToggleOverlayMessage = { type: 'peel:toggle' };
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details.reason === 'install') {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('src/onboarding/index.html') });
+  }
   chrome.contextMenus.create({
     id: MENU_ID,
     title: 'Capture with Peel It',
@@ -139,7 +150,13 @@ chrome.commands.onCommand.addListener((command) => {
     void toggleOverlayOnActiveTab();
   }
   if (command === 'activate-network') {
-    void openNetworkOnActiveTab();
+    void openNetworkOnActiveTab('combined');
+  }
+  if (command === 'activate-debug') {
+    void openNetworkOnActiveTab('debug');
+  }
+  if (command === 'activate-design') {
+    void openDesignOnActiveTab();
   }
 });
 
@@ -150,15 +167,144 @@ async function activeTab(): Promise<chrome.tabs.Tab | undefined> {
   return tab;
 }
 
-async function openNetworkOnActiveTab(): Promise<{ ok: boolean; error: string | null }> {
+async function openNetworkOnActiveTab(mode = 'network'): Promise<{ ok: boolean; error: string | null }> {
   const tab = await activeTab();
   if (tab?.id === undefined) return { ok: false, error: 'No active tab.' };
   if (activeNetSession(tab.id) !== null) return { ok: true, error: null };
+  const settings = await loadSettings();
+  if (tab.url && isBlockedHost(siteOf(tab.url), settings.blockedSites)) {
+    return { ok: false, error: 'This site is on your blocked list (Settings > Privacy). Peel It will not record it.' };
+  }
   try {
-    await chrome.tabs.sendMessage(tab.id, { type: 'peel:net-prompt' });
+    await chrome.tabs.sendMessage(tab.id, {
+      type: 'peel:net-prompt',
+      mode,
+      defaults: {
+        filter: settings.netFilter,
+        scope: settings.netScope,
+        reload: settings.netReload,
+        includeSecrets: settings.keepSecrets,
+        consoleLevels: settings.consoleLevels,
+        ignoreThirdParty: settings.ignoreThirdParty,
+        strict: settings.redaction === 'strict',
+      },
+    });
     return { ok: true, error: null };
   } catch {
     return { ok: false, error: 'Peel It cannot run on this page (browser pages, the Web Store and PDFs are off limits). Reload the tab if it was open before Peel It was installed.' };
+  }
+}
+
+// -- Design System mode (v1.0) ------------------------------------------
+
+export const DESIGN_INDEX_KEY = 'peel:design:index';
+
+async function openDesignOnActiveTab(): Promise<{ ok: boolean; error: string | null }> {
+  const tab = await activeTab();
+  if (tab?.id === undefined) return { ok: false, error: 'No active tab.' };
+  const settings = await loadSettings();
+  if (tab.url && isBlockedHost(siteOf(tab.url), settings.blockedSites)) {
+    return { ok: false, error: 'This site is on your blocked list (Settings > Privacy).' };
+  }
+  try {
+    await chrome.tabs.sendMessage(tab.id, { type: 'peel:design-scan' });
+    return { ok: true, error: null };
+  } catch {
+    return { ok: false, error: 'Peel It cannot run on this page. Reload the tab if it was open before Peel It was installed.' };
+  }
+}
+
+function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+
+/** Raw samples of earlier scans of the same site (this session), newest first. */
+async function designPrior(host: string): Promise<unknown[]> {
+  const got = await chrome.storage.session.get(DESIGN_INDEX_KEY);
+  const ids = Array.isArray(got[DESIGN_INDEX_KEY]) ? (got[DESIGN_INDEX_KEY] as string[]) : [];
+  if (ids.length === 0 || host === '') return [];
+  const recs = await chrome.storage.session.get(ids.map((id) => `peel:design:${id}`));
+  const out: unknown[] = [];
+  for (const id of [...ids].reverse()) {
+    const r = recs[`peel:design:${id}`] as { tokens?: TokenSet; sample?: unknown } | undefined;
+    if (!r?.sample || !r.tokens) continue;
+    try {
+      if (new URL(r.tokens.url).hostname !== host) continue;
+    } catch {
+      continue;
+    }
+    out.push(r.sample);
+    break; // the newest one already holds every earlier page of this site
+  }
+  return out;
+}
+
+/** Crop each component out of one capture of the visible tab. */
+async function designShots(windowId: number, shots: { name: string; rect: { x: number; y: number; w: number; h: number } }[], dpr: number): Promise<{ name: string; dataUrl: string }[]> {
+  try {
+    const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+    const bmp = await createImageBitmap(await (await fetch(shot)).blob());
+    const out: { name: string; dataUrl: string }[] = [];
+    for (const s of shots.slice(0, 8)) {
+      const pad = 12;
+      const x = Math.max(0, Math.round((s.rect.x - pad) * dpr));
+      const y = Math.max(0, Math.round((s.rect.y - pad) * dpr));
+      const w = Math.min(bmp.width - x, Math.round((s.rect.w + pad * 2) * dpr));
+      const h = Math.min(bmp.height - y, Math.round((s.rect.h + pad * 2) * dpr));
+      if (w < 4 || h < 4) continue;
+      const c = new OffscreenCanvas(w, h);
+      c.getContext('2d')?.drawImage(bmp, x, y, w, h, 0, 0, w, h);
+      const blob = await c.convertToBlob({ type: 'image/png' });
+      out.push({ name: s.name, dataUrl: bytesToDataUrl(new Uint8Array(await blob.arrayBuffer()), 'image/png') });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function saveDesign(
+  tokens: TokenSet,
+  files: { name: string; text?: string; dataUrl?: string }[],
+  sample?: unknown,
+): Promise<{ ok: boolean; error?: string; id?: string }> {
+  try {
+    const settings = await loadSettings();
+    const site = siteOf(tokens.url);
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    const base = `peel-design-${site}-${stamp}`;
+    const entries = files.map((f) => ({ name: `${base}/${f.name}`, data: f.dataUrl ? dataUrlBytes(f.dataUrl) : (f.text ?? '') }));
+    const designMd = files.find((f) => f.name === 'DESIGN.md')?.text ?? '';
+    await deliver(textDataUrl(designMd), `${base}-DESIGN.md`, { site, settings });
+    await deliver(bytesToDataUrl(zip(entries), 'application/zip'), `${base}.zip`, { site, settings });
+    const id = `d${Date.now().toString(36)}`;
+    const got = await chrome.storage.session.get(DESIGN_INDEX_KEY);
+    let ids = Array.isArray(got[DESIGN_INDEX_KEY]) ? (got[DESIGN_INDEX_KEY] as string[]) : [];
+    // A merged scan supersedes the earlier scans of the same site.
+    if ((tokens.pages?.length ?? 1) > 1) {
+      const recs = ids.length ? await chrome.storage.session.get(ids.map((x) => `peel:design:${x}`)) : {};
+      const same = ids.filter((x) => {
+        const r = recs[`peel:design:${x}`] as { tokens?: TokenSet } | undefined;
+        try {
+          return r?.tokens !== undefined && new URL(r.tokens.url).hostname === new URL(tokens.url).hostname;
+        } catch {
+          return false;
+        }
+      });
+      if (same.length > 0) {
+        await chrome.storage.session.remove(same.map((x) => `peel:design:${x}`));
+        ids = ids.filter((x) => !same.includes(x));
+      }
+    }
+    await chrome.storage.session.set({
+      [`peel:design:${id}`]: { id, base, at: new Date().toISOString(), tokens, files, sample },
+      [DESIGN_INDEX_KEY]: [...ids, id].slice(-20),
+    });
+    return { ok: true, id };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -182,14 +328,39 @@ async function ensureOffscreen(): Promise<void> {
   await offscreenCreating;
 }
 
+/** The Magic MDs a recording links to (Combined mode), for its Master File. */
+async function linkedPeels(meta: NetSessionMeta): Promise<{ jobId: string; title: string; at: number; markdown: string; digest: string }[]> {
+  const list = meta.peels ?? [];
+  if (list.length === 0) return [];
+  const got = await chrome.storage.session.get(list.map((p) => jobStorageKey(p.jobId)));
+  const out: { jobId: string; title: string; at: number; markdown: string; digest: string }[] = [];
+  for (const p of list) {
+    const job = got[jobStorageKey(p.jobId)] as CaptureJob | undefined;
+    if (!job?.markdown) continue;
+    out.push({ ...p, markdown: job.markdown, digest: job.evidence.domDigest?.rendered ?? '' });
+  }
+  return out;
+}
+
 setNetExporter(async (meta: NetSessionMeta) => {
   await ensureOffscreen();
-  const res = (await chrome.runtime.sendMessage({ target: 'offscreen', type: 'peel:net-export', meta })) as
-    | { ok: boolean; url?: string; fileName?: string; bytes?: number; error?: string }
+  const settings = await loadSettings();
+  const peels = await linkedPeels(meta);
+  const res = (await chrome.runtime.sendMessage({
+    target: 'offscreen',
+    type: 'peel:net-export',
+    meta,
+    peels,
+    mdLength: settings.mdLength,
+    extras: settings.extras,
+  })) as
+    | { ok: boolean; files?: { url: string; fileName: string; bytes: number; primary: boolean }[]; fileName?: string; bytes?: number; error?: string }
     | undefined;
-  if (!res?.ok || !res.url || !res.fileName) throw new Error(res?.error ?? 'export failed');
-  await chrome.downloads.download({ url: res.url, filename: res.fileName, saveAs: false });
-  return { fileName: res.fileName, bytes: res.bytes ?? 0 };
+  if (!res?.ok || !res.files || res.files.length === 0) throw new Error(res?.error ?? 'export failed');
+  const site = siteOf(meta.pageUrl);
+  for (const f of res.files) await deliver(f.url, f.fileName, { site, settings });
+  const primary = res.files.find((f) => f.primary) ?? res.files[0];
+  return { fileName: primary?.fileName ?? 'peel.md', bytes: primary?.bytes ?? 0 };
 });
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -471,28 +642,30 @@ async function persistJob(job: CaptureJob): Promise<void> {
   await addToJobsIndex(job.id);
 }
 
-async function downloadTextFile(
-  filename: string,
-  text: string,
-  mime: string,
-): Promise<void> {
-  const url = `data:${mime};charset=utf-8,${encodeURIComponent(text)}`;
-  await chrome.downloads.download({ url, filename, saveAs: false });
-}
+
+/** v1.0: the mode a peel was started in, per tab (Peel, Learn, Combined). */
+const captureMode = new Map<number, string>();
 
 async function handleSaveCapture(
   job: CaptureJob,
+  tabId?: number,
 ): Promise<SaveCaptureResponse> {
   // Step 3: generate the Magic MD from the evidence. Generation is a
   // pure function and the golden tests pin its behaviour; if it ever
   // throws (template/engine drift), the capture still saves and the
   // card reports the evidence wording instead of the MD wording.
+  const mode = tabId !== undefined ? (captureMode.get(tabId) ?? 'peel') : 'peel';
+  if (tabId !== undefined) captureMode.delete(tabId);
   let markdown: string | null = null;
   let mdFileName: string | null = null;
   try {
     const generated = generateMagicMd(job.evidence);
     markdown = generated.markdown;
     mdFileName = generated.fileName;
+    if (mode === 'learn') {
+      markdown = toLesson(markdown);
+      mdFileName = lessonFileName(mdFileName);
+    }
   } catch {
     markdown = null;
     mdFileName = null;
@@ -509,15 +682,31 @@ async function handleSaveCapture(
       mdFileName: null,
     };
   }
-  // Downloads: ONLY the Magic MD lands in the user's Downloads folder
-  // automatically - one peel, one file (product rule, set by the user
-  // 14 Nov 2026 after three files per capture proved noisy). The
-  // evidence JSON and screenshot crop stay in the session job record;
-  // the side panel's "Download evidence pack" button delivers them on
-  // demand, which is exactly when Lane B+ needs them.
+  // v1.0 Combined: a peel made while this tab records is linked to the
+  // recording, and lands in its Master File.
+  if (tabId !== undefined && activeNetSession(tabId) !== null) {
+    const label = job.evidence.captureFacts.selection.elementLabel ?? job.evidence.captureFacts.title;
+    await linkPeel(tabId, { jobId: job.id, at: Date.now(), title: label || 'Component' });
+  }
+  // Downloads: one peel, one file by default (product rule, 14 Nov 2026).
+  // v1.0: Settings > Files picks short, full or both, and where they go.
   try {
     if (markdown !== null && mdFileName !== null) {
-      await downloadTextFile(mdFileName, markdown, 'text/markdown');
+      const settings = await loadSettings();
+      const site = siteOf(job.evidence.captureFacts.url);
+      const short = mode === 'learn' ? markdown : compactMagicMd(markdown);
+      if (settings.mdLength === 'short' || settings.mdLength === 'both') {
+        await deliver(textDataUrl(short), mdFileName, { site, settings });
+      }
+      if (settings.mdLength === 'full' || (settings.mdLength === 'both' && short !== markdown)) {
+        await deliver(textDataUrl(markdown), settings.mdLength === 'both' ? mdFileName.replace(/\.md$/, '-full.md') : mdFileName, { site, settings });
+      }
+      if (settings.extras.includes('evidence')) {
+        await deliver(textDataUrl(JSON.stringify(job.evidence, null, 2), 'application/json'), mdFileName.replace(/\.md$/, '-evidence.json'), { site, settings });
+      }
+      if (settings.extras.includes('screenshot') && job.screenshotDataUrl !== null) {
+        await deliver(job.screenshotDataUrl, mdFileName.replace(/\.md$/, '.png'), { site, settings });
+      }
     }
   } catch {
     // Downloads are delivery, not the record: the job is already in
@@ -919,9 +1108,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     typeof message === 'object' &&
     message !== null &&
     (message as { type?: unknown }).type === 'peel:panel-start' &&
-    sender.tab === undefined
+    (sender.tab === undefined || (sender.url ?? '').startsWith(chrome.runtime.getURL('')))
   ) {
-    void toggleOverlayOnActiveTab();
+    const mode = (message as { mode?: string }).mode ?? 'peel';
+    void (async () => {
+      const tab = await activeTab();
+      if (tab?.id !== undefined) captureMode.set(tab.id, mode);
+      await toggleOverlayOnActiveTab();
+    })();
+    return false;
+  }
+  if ((message as { type?: unknown } | null)?.type === 'peel:open-settings') {
+    void chrome.runtime.openOptionsPage();
     return false;
   }
   if (isCaptureScreenshotMessage(message)) {
@@ -960,6 +1158,66 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
+  if (netType === 'peel:net-mark') {
+    const m = message as { tabId?: number; note?: string };
+    void (async () => {
+      const tabId = m.tabId ?? sender.tab?.id ?? (await activeTab())?.id;
+      sendResponse({ ok: tabId !== undefined ? await markBug(tabId, m.note ?? '') : false });
+    })();
+    return true;
+  }
+  if (netType === 'peel:session-start' && sender.id === chrome.runtime.id && (sender.url ?? '').startsWith(chrome.runtime.getURL(''))) {
+    // Extension pages (panel, onboarding playground, tests) start a
+    // recorder session on a tab directly, without the in-page card.
+    const m = message as { tabId?: number; options: NetOptions };
+    void (async () => {
+      const tab = m.tabId !== undefined ? await chrome.tabs.get(m.tabId) : await activeTab();
+      if (tab?.id === undefined) {
+        sendResponse({ ok: false, error: 'No tab.' });
+        return;
+      }
+      const r = await startNetSession(tab.id, m.options, { url: tab.url ?? '', title: tab.title ?? '' });
+      if (r.ok && !m.options.reload) await chrome.tabs.sendMessage(tab.id, { type: 'peel:net-mount', meta: r.meta }).catch(() => undefined);
+      sendResponse(r);
+    })();
+    return true;
+  }
+  if (netType === 'peel:net-mark-note') {
+    const m = message as { note?: string };
+    void (async () => {
+      const tabId = sender.tab?.id ?? (await activeTab())?.id;
+      sendResponse({ ok: tabId !== undefined ? await noteLastMark(tabId, m.note ?? '') : false });
+    })();
+    return true;
+  }
+  if (netType === 'peel:design-open') {
+    void openDesignOnActiveTab().then(sendResponse);
+    return true;
+  }
+  if (netType === 'peel:design-prior' && sender.tab !== undefined) {
+    const m = message as { host?: string };
+    void designPrior(String(m.host ?? '')).then((samples) => sendResponse({ samples }));
+    return true;
+  }
+  if (netType === 'peel:design-shots' && sender.tab !== undefined) {
+    const m = message as { shots: { name: string; rect: { x: number; y: number; w: number; h: number } }[]; dpr: number };
+    void designShots(sender.tab.windowId, m.shots ?? [], m.dpr || 1).then((files) => sendResponse({ files }));
+    return true;
+  }
+  if (netType === 'peel:design-save' && sender.tab !== undefined) {
+    const m = message as { tokens: TokenSet; files: { name: string; text?: string; dataUrl?: string }[]; sample?: unknown };
+    void saveDesign(m.tokens, m.files, m.sample).then((r) => {
+      sendResponse(r);
+      if (r.ok) void openPanel(sender.tab?.id);
+    });
+    return true;
+  }
+  if (netType === 'peel:session-open') {
+    // Panel / command: open the prompt card for a recorder mode on the active tab.
+    const m = message as { mode?: string };
+    void openNetworkOnActiveTab(m.mode ?? 'network').then(sendResponse);
+    return true;
+  }
   if (netType === 'peel:net-stop') {
     const m = message as { tabId?: number };
     const run = async (): Promise<void> => {
@@ -988,7 +1246,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (isSaveCaptureMessage(message)) {
-    void handleSaveCapture(message.job).then(sendResponse);
+    void handleSaveCapture(message.job, sender.tab?.id).then(sendResponse);
     return true;
   }
   if (isDeepStartMessage(message)) {

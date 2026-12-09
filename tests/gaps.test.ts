@@ -24,13 +24,12 @@ describe('v0.9 capture gaps', () => {
     expect(parseColor('#000000 at 50% opacity')).toEqual({ hex: '#000000', alphaPct: 50 });
   });
   it('compact MD drops the manual and keeps the evidence', () => {
-    const md = '# T\n\n## §0 · EXEC\nlong manual\n## §1 · THE CAPTURE\nq\n## §2 · EVIDENCE\ne\n## §3 · PROGRAM\nlanes\n## §4 · ANSWER\na\n## APPENDIX · MAP\nx\n';
+    const md = '# T\n\n## §1 · Q\nq\n## §2 · EVIDENCE\ne\n## §3 · DELIVER\nd\n## §4 · How to work\nlong manual\n## §5 · Findings\nx\n';
     const out = compactMagicMd(md);
     expect(out).not.toContain('long manual');
-    expect(out).not.toContain('PROGRAM');
-    expect(out).not.toContain('APPENDIX');
     expect(out).toContain('## §2 · EVIDENCE');
-    expect(out).toContain('## §4 · ANSWER');
-    expect(out).toContain('compact edition');
+    expect(out).toContain('## §3 · DELIVER');
+    expect(out).toContain('## §4 · How to work (short edition)');
+    expect(out).toContain('## §5 · Findings');
   });
 });

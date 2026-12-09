@@ -6,7 +6,7 @@
       "32": "public/icons/icon-32.png",
       "48": "public/icons/icon-48.png"
     },
-    "default_title": "Peel It - drag to peel this page"
+    "default_title": "Peel It"
   },
   "background": {
     "service_worker": "src/background/service-worker.ts",
@@ -21,11 +21,21 @@
       }
     },
     "activate-network": {
-      "description": "Start Peel It Network mode on this tab",
+      "description": "Start a Peel It recording on this tab",
       "suggested_key": {
         "default": "Alt+Shift+L",
         "mac": "Alt+Shift+L"
       }
+    },
+    "activate-debug": {
+      "description": "Start Peel It Debug mode on this tab",
+      "suggested_key": {
+        "default": "Alt+Shift+D",
+        "mac": "Alt+Shift+D"
+      }
+    },
+    "activate-design": {
+      "description": "Scan this page's design system (DESIGN.md)"
     }
   },
   "content_scripts": [
@@ -58,7 +68,7 @@
       "world": "MAIN"
     }
   ],
-  "description": "Drag-select any region of any website. Peel It writes one Magic MD that makes any AI explain - or rebuild - how it works.",
+  "description": "Peel any website open. Turn any element, network session, bug or design system into files your AI can rebuild, explain or debug from.",
   "host_permissions": [
     "<all_urls>"
   ],
@@ -84,5 +94,9 @@
   "side_panel": {
     "default_path": "src/sidepanel/index.html"
   },
-  "version": "0.9.0"
-}
+  "version": "1.0.0",
+  "options_ui": {
+    "page": "src/options/index.html",
+    "open_in_tab": true
+  }
+}

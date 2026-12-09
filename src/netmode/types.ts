@@ -11,6 +11,15 @@
 
 export type NetScope = 'all' | 'api';
 
+/**
+ * v1.0: one recorder, several presets.
+ *   network   calls + actions + UI changes (v0.9 Network mode)
+ *   debug     + console, exceptions, browser log, issues, screenshots at errors
+ *   combined  debug streams, linked to a Peel capture (jobId)
+ *   raw       everything, nothing filtered, every export
+ */
+export type SessionMode = 'network' | 'debug' | 'combined' | 'raw';
+
 export interface NetOptions {
   /** The filter exactly as typed ('' = record everything). */
   filter: string;
@@ -19,6 +28,25 @@ export interface NetOptions {
   reload: boolean;
   /** Keep cookie / authorization header values (off: masked). */
   includeSecrets: boolean;
+  /** v1.0 preset; absent on v0.9 sessions = 'network'. */
+  mode?: SessionMode;
+  /** Combined mode: the Peel capture this session belongs to. */
+  jobId?: string;
+  /** Console levels kept: errors + warnings, or everything. */
+  consoleLevels?: 'errors' | 'all';
+  /** Drop console noise from extensions, ads and analytics into an ignored list. */
+  ignoreThirdParty?: boolean;
+  /** Strict redaction: also mask token-, email- and card-shaped values in bodies. */
+  strict?: boolean;
+}
+
+export function sessionMode(o: NetOptions): SessionMode {
+  return o.mode ?? 'network';
+}
+
+/** Does this mode record the console / error streams? */
+export function wantsConsole(mode: SessionMode): boolean {
+  return mode !== 'network';
 }
 
 export type NetStatus = 'recording' | 'stopping' | 'done' | 'failed';
@@ -34,7 +62,11 @@ export interface NetSessionMeta {
   pageUrl: string;
   title: string;
   options: NetOptions;
-  counts: { calls: number; ignored: number; bytes: number; interactions: number; uiChanges: number };
+  counts: { calls: number; ignored: number; bytes: number; interactions: number; uiChanges: number; errors?: number; warnings?: number; failed?: number };
+  /** User pressed "Mark bug" at these epoch ms. */
+  marks?: { t: number; note: string }[];
+  /** v1.0 Combined: components peeled on this tab while it recorded. */
+  peels?: { jobId: string; at: number; title: string }[];
   /** Last few calls for the live ticker: "GET 200 /api/x". */
   recent: string[];
   mdFileName: string | null;
@@ -48,6 +80,8 @@ export interface NetInitiator {
   line: number | null;
   /** Top call frames "fn (file:line:col)". */
   stack: string[];
+  /** v1.0: async parents, innermost first ("Promise.then", "setTimeout", "await"). */
+  asyncChain?: string[];
 }
 
 export interface NetWsFrame {
@@ -105,6 +139,38 @@ export interface NetCall {
   pageUrl: string;
   wsFrames?: NetWsFrame[];
   sse?: NetSseEvent[];
+  /** v1.0: the frame or worker that sent it, when not the main page. */
+  frame?: string | null;
+}
+
+/** v1.0: one console message, exception, browser log entry or issue. */
+export interface NetConsole {
+  sessionId: string;
+  t: number;
+  kind: 'console' | 'exception' | 'log' | 'issue';
+  /** error | warning | info | log | debug | verbose */
+  level: string;
+  text: string;
+  url: string | null;
+  line: number | null;
+  column: number | null;
+  /** Top frames "fn (file:line:col)". */
+  stack: string[];
+  /** CDP source: javascript, network, security, violation, intervention, ... */
+  source: string;
+  /** True when filtered as third-party noise (kept, listed separately). */
+  ignored: boolean;
+  pageUrl: string;
+  /** CDP requestId when the entry names one (failed loads, issues). */
+  requestId?: string | null;
+}
+
+/** v1.0: a screenshot taken at an error or a bug mark. */
+export interface NetShot {
+  sessionId: string;
+  t: number;
+  reason: string;
+  dataUrl: string;
 }
 
 export interface NetTarget {

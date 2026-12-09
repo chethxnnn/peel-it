@@ -1,6 +1,7 @@
 import { linkCalls, type CallLink } from './link';
 import { parseFilter } from './filter';
-import type { NetCall, NetInteraction, NetSessionMeta, NetUiChange } from './types';
+import type { NetCall, NetConsole, NetInteraction, NetSessionMeta, NetShot, NetUiChange } from './types';
+import { apiMapSection, consoleSection, flowSection, storySection } from '../analysis/sections';
 
 /**
  * The Network MD (pure). One file an AI can read top to bottom:
@@ -16,6 +17,13 @@ export interface NetBundle {
   calls: NetCall[];
   interactions: NetInteraction[];
   ui: NetUiChange[];
+  console?: NetConsole[];
+  shots?: NetShot[];
+}
+
+export interface RenderOptions {
+  /** short: story, API map, auth flow, errors, index, one example per endpoint (default full). */
+  length?: 'short' | 'full';
 }
 
 function fence(content: string, lang = ''): string {
@@ -159,8 +167,10 @@ function callLine(call: NetCall, pageUrl: string): string {
   return `#${call.seq} ${call.method} ${status} ${shortUrl(call.url, pageUrl)}`;
 }
 
-export function renderNetworkMd(bundle: NetBundle): string {
+export function renderNetworkMd(bundle: NetBundle, opts: RenderOptions = {}): string {
   const { meta, calls, interactions, ui } = bundle;
+  const consoleRows = bundle.console ?? [];
+  const short = opts.length === 'short';
   const start = Date.parse(meta.startedAt);
   const end = meta.endedAt !== null ? Date.parse(meta.endedAt) : Date.now();
   const links: CallLink[] = linkCalls(calls, interactions, ui);
@@ -185,6 +195,13 @@ export function renderNetworkMd(bundle: NetBundle): string {
       'Section 4 lists the UI regions that changed, with their markup. Use these facts; do not invent endpoints or fields that are not here.',
   );
   out.push('');
+  out.push(
+    '> Read **A** first: the plain-language story. **B** is the API map (every endpoint, its inputs and response types), **C** how credentials and ids flow between calls' +
+      (consoleRows.length > 0 ? ', **D** the console errors and warnings' : '') +
+      '. Claims about which action caused a call are labelled **measured** (sent while the page handled the action) or **inferred** (closest earlier action).' +
+      (short ? ' This is the SHORT file: section 3 keeps one example call per endpoint with bodies capped at 3 KB; the full file has every call whole.' : ''),
+  );
+  out.push('');
   out.push('## 0. Session');
   out.push('');
   out.push(`- **Page:** ${meta.pageUrl}`);
@@ -199,6 +216,27 @@ export function renderNetworkMd(bundle: NetBundle): string {
     `- **Secrets:** ${meta.options.includeSecrets ? 'cookie and authorization header values are INCLUDED as sent - treat this file as confidential' : 'cookie, set-cookie and authorization-style header values are withheld (names kept); everything else is verbatim'}`,
   );
   out.push('');
+
+  // -- A-D: v1.0 analysis --------------------------------------------
+  out.push('## A. What happened (plain language)');
+  out.push('');
+  out.push(...storySection(calls, interactions, ui, consoleRows, links, start));
+  out.push('');
+  out.push('## B. API map');
+  out.push('');
+  const map = apiMapSection(calls, meta.pageUrl, true);
+  out.push(...map.lines);
+  out.push('');
+  out.push('## C. Auth and data flow');
+  out.push('');
+  out.push(...flowSection(calls));
+  out.push('');
+  if (consoleRows.length > 0) {
+    out.push('## D. Console, errors and browser issues');
+    out.push('');
+    out.push(...consoleSection(consoleRows, start, short ? 30 : 200));
+    out.push('');
+  }
 
   // -- 1. Timeline ---------------------------------------------------
   out.push('## 1. Timeline - what the user did and what it caused');
@@ -222,7 +260,7 @@ export function renderNetworkMd(bundle: NetBundle): string {
       const call = calls[ci];
       const link = links[ci];
       if (call === undefined || link === undefined) continue;
-      let line = `  - caused **${callLine(call, meta.pageUrl)}**`;
+      let line = `  - caused **${callLine(call, meta.pageUrl)}** _(${link.confidence})_`;
       const firstRender = link.rendered[0];
       if (firstRender !== undefined) {
         const region = ui[firstRender.ui];
@@ -286,10 +324,13 @@ export function renderNetworkMd(bundle: NetBundle): string {
   out.push('');
 
   // -- 3. Calls in full ---------------------------------------------
-  out.push('## 3. Calls in full');
+  out.push(short ? '## 3. Calls in full (one example per endpoint)' : '## 3. Calls in full');
   out.push('');
+  const exampleSeqs = new Set(map.endpoints.map((e) => e.exampleSeq ?? e.seqs[0]).filter((x): x is number => x !== undefined));
+  const capBody = (text: string): string => (short && text.length > 3072 ? `${text.slice(0, 3072)}\n... (${fmtBytes(text.length)} total; the full file has it whole)` : text);
   calls.forEach((call, i) => {
     const link = links[i];
+    if (short && !exampleSeqs.has(call.seq) && call.failed === null && (call.status === null || call.status < 400)) return;
     out.push(`<a id="call-${call.seq}"></a>`);
     out.push(`### #${call.seq} ${call.method} ${shortUrl(call.url, meta.pageUrl)}`);
     out.push('');
@@ -311,7 +352,7 @@ export function renderNetworkMd(bundle: NetBundle): string {
     if (link?.trigger !== null && link?.trigger !== undefined) {
       const it = interactions[link.trigger];
       if (it !== undefined) {
-        out.push(`- Triggered by: ${interactionLabel(it)} at ${rel(it.t, start)} (${call.startedAt - it.t} ms before the request)`);
+        out.push(`- Triggered by: ${interactionLabel(it)} at ${rel(it.t, start)} (${call.startedAt - it.t} ms before the request) - **${link.confidence}**`);
         if (it.target !== null) {
           out.push(`- Element: \`${it.target.selector}\`${it.target.role ? ` (role ${it.target.role})` : ''}`);
           if (it.target.html !== '') out.push(fence(it.target.html, 'html'));
@@ -325,6 +366,7 @@ export function renderNetworkMd(bundle: NetBundle): string {
       out.push(`- Initiator: ${ini.type}${ini.url ? ` · ${ini.url}${ini.line !== null ? `:${ini.line}` : ''}` : ''}`);
       if (ini.stack.length > 0) out.push(fence(ini.stack.join('\n'), 'text'));
     }
+    if (call.frame) out.push(`- Sent from: ${call.frame}`);
     out.push('');
     if (link !== undefined && (link.rendered.length > 0 || link.changedAfter.length > 0)) {
       out.push('**Where its data appears in the UI**');
@@ -362,7 +404,7 @@ export function renderNetworkMd(bundle: NetBundle): string {
       const form = formTable(call.requestBody);
       if (form !== null) out.push(form);
       const pretty = prettyBody(call.requestBody, ct);
-      out.push(fence(pretty.text, pretty.lang));
+      out.push(fence(capBody(pretty.text), pretty.lang));
       out.push('');
     }
     out.push('**Response headers**');
@@ -370,18 +412,18 @@ export function renderNetworkMd(bundle: NetBundle): string {
     out.push('');
     if (call.responseBody !== null && !call.responseBase64) {
       const pretty = prettyBody(call.responseBody, call.mimeType);
-      out.push(`**Response body** - ${fmtBytes(call.responseBody.length)}, complete`);
-      out.push(fence(pretty.text, pretty.lang));
+      out.push(`**Response body** - ${fmtBytes(call.responseBody.length)}, ${short && pretty.text.length > 3072 ? 'first 3 KB' : 'complete'}`);
+      out.push(fence(capBody(pretty.text), pretty.lang));
     } else if (call.responseBody !== null && call.responseBase64) {
       out.push(`**Response body** - binary (${call.mimeType ?? 'unknown type'}), base64, ${fmtBytes(Math.round((call.responseBody.length * 3) / 4))}`);
-      out.push(fence(call.responseBody, 'text'));
+      out.push(short ? '_(binary body omitted in the short file)_' : fence(call.responseBody, 'text'));
     } else {
       out.push(`**Response body** - ${call.responseNote ?? 'none'}`);
     }
     out.push('');
     if (call.wsFrames !== undefined && call.wsFrames.length > 0) {
       out.push(`**WebSocket messages** (${call.wsFrames.length})`);
-      for (const f of call.wsFrames) {
+      for (const f of short ? call.wsFrames.slice(0, 20) : call.wsFrames) {
         out.push(`- ${rel(f.t, start)} ${f.dir === 'sent' ? 'SENT' : 'RECEIVED'}${f.opcode !== 1 ? ` (opcode ${f.opcode})` : ''}`);
         const pretty = prettyBody(f.data, null);
         out.push(fence(pretty.text, pretty.lang));
@@ -425,7 +467,7 @@ export function renderNetworkMd(bundle: NetBundle): string {
       out.push(`- Selector: \`${change.selector}\``);
       out.push(`- Data from: ${fed.length > 0 ? fed.join(', ') : 'no recorded call matched its content'}`);
       if (change.text !== '') out.push(`- Visible text: ${change.text.replace(/\s+/g, ' ').slice(0, 600)}`);
-      if (change.html !== '') out.push(fence(change.html, 'html'));
+      if (change.html !== '' && !short) out.push(fence(change.html, 'html'));
       out.push('');
     });
   }
@@ -433,13 +475,14 @@ export function renderNetworkMd(bundle: NetBundle): string {
   out.push('## 5. Limits of this recording');
   out.push('');
   out.push('- Requests made before recording started are not here unless the page was reloaded at start.');
-  out.push('- Service-worker-internal fetches and other tabs are not recorded; requests from same-tab iframes are.');
+  out.push('- Service-worker-internal fetches and other tabs are not recorded; requests from same-tab iframes and workers are (marked "Sent from").');
+  out.push('- Types and the API map describe only what was observed: fields, statuses and endpoints the recording never exercised are absent.');
   out.push('- "Data shown in" is matched by content: a response value that appears in a changed part of the page. Timing-only matches are labelled as such.');
   out.push('- Every text body (JSON, HTML, JS, CSS, XML, plain text) is written in full. Binary bodies (images, fonts, media, protobuf and other non-text payloads) are listed with type and size but not inlined, since base64 carries no meaning for a reader.');
   return out.join('\n');
 }
 
-export function networkMdFileName(meta: NetSessionMeta): string {
+export function networkMdFileName(meta: NetSessionMeta, suffix = ''): string {
   let host = 'page';
   try {
     host = new URL(meta.pageUrl).hostname.replace(/^www\./, '');
@@ -449,5 +492,6 @@ export function networkMdFileName(meta: NetSessionMeta): string {
   const d = new Date(meta.startedAt);
   const pad = (n: number): string => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
-  return `peel-network-${host.replace(/[^a-z0-9.-]/gi, '-')}-${stamp}.md`;
+  const mode = meta.options.mode ?? 'network';
+  return `peel-${mode}-${host.replace(/[^a-z0-9.-]/gi, '-')}-${stamp}${suffix}.md`;
 }
