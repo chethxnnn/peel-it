@@ -1,4 +1,5 @@
 import { markOverlayClosed } from '../shared/own-ui';
+import { brandMark } from '../shared/brand-mark';
 import tokensCss from '../design/tokens.css?inline';
 import { runCapture } from '../capture/capture';
 import {
@@ -111,7 +112,7 @@ export class PeelOverlay {
     this.card.hidden = true;
     const header = el('div', 'peel-card-head');
     header.innerHTML =
-      '<svg viewBox="0 0 32 32" width="18" height="18" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="8" fill="currentColor"/><rect x="8.5" y="8.5" width="15" height="15" rx="3" fill="none" stroke="var(--peel-on-primary)" stroke-width="2.4"/><path d="M23.5 8.5V15L17 8.5Z" fill="var(--peel-brand)"/></svg><span class="peel-card-title">Peel It</span>';
+      `${brandMark(20)}<span class="peel-card-title">Peel It</span>`;
     this.targetLabel = el('span', 'peel-card-target');
     header.append(this.targetLabel);
     this.input = document.createElement('input');

@@ -1,0 +1,8 @@
+/**
+ * The Peel It mark (the "fold" icon in public/icons), as inline SVG so it
+ * draws on pages whose CSP blocks extension images. Gradient ids are
+ * prefixed so they cannot clash with the page's own SVGs.
+ */
+export function brandMark(size = 18): string {
+  return `<svg class="peel-it-mark" viewBox="56 56 400 400" width="${size}" height="${size}" aria-hidden="true"><defs><linearGradient id="peel-it-mark-b" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0f0f12"/><stop offset="1" stop-color="#2b2b33"/></linearGradient><linearGradient id="peel-it-mark-f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d4ff3f"/><stop offset="1" stop-color="#3ff2a0"/></linearGradient></defs><path d="M60 124 61 109 64 96 69 85 76 76 85 69 96 64 109 61 124 60 188 60 203.7 60.7 218.8 62.8 233.4 66.4 247.3 71.3 260.7 77.7 273.5 85.5 285.6 94.6 297.3 105.3 406.7 214.7 417.4 226.4 426.5 238.5 434.3 251.3 440.7 264.7 445.6 278.6 449.2 293.2 451.3 308.3 452 324 452 388 451 403 448 416 443 427 436 436 427 443 416 448 403 451 388 452 124 452 109 451 96 448 85 443 76 436 69 427 64 416 61 403 60 388 Z" fill="url(#peel-it-mark-b)" stroke="rgba(255,255,255,.16)" stroke-width="10"/><path d="M252 86 252.3 80.2 253.1 75.8 254.6 72.7 256.6 71.1 259.2 70.8 262.3 72 266.1 74.5 270.4 78.4 433.6 241.6 437.5 245.9 440 249.7 441.2 252.8 440.9 255.4 439.3 257.4 436.2 258.9 431.8 259.7 426 260 278 260 271.9 259.6 266.6 258.4 262.2 256.3 258.5 253.5 255.7 249.8 253.6 245.4 252.4 240.1 252 234 Z" fill="url(#peel-it-mark-f)"/><path d="M150 330V380H200M150 230V180H200M300 380H350V330" fill="none" stroke="#fff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
