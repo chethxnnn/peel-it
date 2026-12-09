@@ -161,7 +161,28 @@ export interface NetworkEntry {
   transferSizeBytes: number | null;
 }
 
+/** v1.2: one call from a Peel It recording on the same tab. */
+export interface RecordedCall {
+  seq: number;
+  at: number;
+  method: string;
+  url: string;
+  status: number | null;
+  failed: string | null;
+  ms: number | null;
+  type: string;
+  mimeType: string | null;
+  requestBody: string | null;
+  responseBody: string | null;
+  /** Region text found in the response body. */
+  matched: string[];
+}
+
 export interface NetworkSummary {
+  /** v1.2: real calls from a recording on this tab (outranks resource timing). */
+  recorded?: RecordedCall[];
+  /** v1.2: which recording they came from, for the MD. */
+  recordedFrom?: string;
   entries: NetworkEntry[];
   totalRequestsSeen: number;
   /** Non-page origins, plus the page origin when /api/ paths appear. */

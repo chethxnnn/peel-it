@@ -52,7 +52,14 @@ export const RECIPES: Recipe[] = [
   { id: 'jquery', label: 'jQuery', table: 1, markers: [/jQuery\s+v\d/, /\bjquery\.fn\b/i] },
   { id: 'alpine', label: 'Alpine.js', table: 1, markers: ['Alpine.start', 'x-data'] },
   { id: 'htmx', label: 'htmx', table: 1, markers: ['htmx.org', 'hx-get', 'hx-post'] },
-  { id: 'tailwind', label: 'Tailwind CSS', table: 1, markers: ['tailwindcss', '--tw-'] },
+  // v1.2: Tailwind v4 ships no banner in production; its CSS keeps --tw-
+  // properties and theme layers, and its JSX keeps utility class strings.
+  {
+    id: 'tailwind',
+    label: 'Tailwind CSS',
+    table: 1,
+    markers: ['tailwindcss', '--tw-', '@layer theme,base,components,utilities', '@layer theme, base, components, utilities', /\b(?:bg|text|border)-\[#[0-9a-fA-F]{3,8}\]/, /\bitems-center\b[^"'`]{0,80}\b(?:px|py|gap)-\d/],
+  },
   // Table 2 - backend, data, auth.
   { id: 'supabase', label: 'Supabase', table: 2, markers: ['supabase.co', '@supabase/supabase-js', 'supabase-js'] },
   { id: 'firebase', label: 'Firebase', table: 2, markers: ['firebaseapp.com', 'firebaseio.com', 'firestore.googleapis.com', /\binitializeApp\(\s*\{[^}]{0,400}apiKey/, '@firebase/'] },

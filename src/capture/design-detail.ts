@@ -1,3 +1,4 @@
+import { cssRadius } from '../shared/radius';
 import type { DesignDetail } from '../shared/evidence';
 import { styleOf } from './deep-dom';
 import { scrubImageUrl, colorToHex, gradientToHex } from './visual-spec';
@@ -119,7 +120,7 @@ export function layoutLine(el: Element, cs: CSSStyleDeclaration): string | null 
       });
     }
   }
-  if (cs.borderRadius !== '0px') parts.push(`border-radius:${cs.borderRadius}`);
+  if (cs.borderRadius !== '0px') parts.push(`border-radius:${cssRadius(cs.borderRadius)}`);
   if (cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
     parts.push(`background-color:${colorToHex(cs.backgroundColor)}`);
   }
@@ -192,7 +193,7 @@ function pseudoFact(el: Element, which: '::before' | '::after'): string | null {
         : `background-image:${scrubImageUrl(/url\(["']?([^"')]+)/.exec(cs.backgroundImage)?.[1] ?? '')}`,
     );
   }
-  if (cs.borderRadius !== '0px') parts.push(`border-radius:${cs.borderRadius}`);
+  if (cs.borderRadius !== '0px') parts.push(`border-radius:${cssRadius(cs.borderRadius)}`);
   if (cs.borderTopWidth !== '0px' && cs.borderTopStyle !== 'none') {
     parts.push(`border:${cs.borderTopWidth} ${cs.borderTopStyle} ${colorToHex(cs.borderTopColor)}`);
   }

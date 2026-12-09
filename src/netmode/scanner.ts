@@ -1,7 +1,8 @@
 import tokensCss from '../design/tokens.css?inline';
 import scannerCss from './scanner.css?inline';
-import type { NetInteraction, NetOptions, NetScope, NetSessionMeta, NetTarget, NetUiChange, SessionMode } from './types';
+import { LABELS_SELECTOR, type NetInteraction, type NetOptions, type NetScope, type NetSessionMeta, type NetTarget, type NetUiChange, type SessionMode } from './types';
 import { isPeelUi, overlayOpen } from '../shared/own-ui';
+import { valueHash } from '../analysis/odata';
 
 export interface PromptDefaults {
   filter?: string;
@@ -66,6 +67,16 @@ const MAX_UI_PER_FLUSH = 10;
 const MAX_UI_TOTAL = 4000;
 const MAX_HTML = 3000;
 const MAX_TEXT = 4000;
+/**
+ * v1.2: what the user types is masked by default (an email or a name is
+ * personal data too). Only the "Include cookies, auth headers and what I
+ * type" switch keeps it. Masked values keep their length as a hint.
+ */
+let keepTyped = false;
+const FREE_TEXT = /^(text|email|search|tel|url|number|date|datetime-local|month|week|time|)$/;
+export function maskTyped(value: string): string {
+  return value.length === 0 ? '' : `<typed: ${value.length} chars>`;
+}
 const SENSITIVE = /pass|pwd|card|cc-?(num|csc|exp)|cvv|cvc|ssn|iban|otp|one-time|pin\b|secret|token/i;
 
 let host: HTMLElement | null = null;
@@ -209,7 +220,7 @@ export function showNetPrompt(
   const reload = mkToggle('Reload the page first', 'Includes the calls the page makes while loading', reloadDefault);
   const allConsole =
     mode === 'network' ? null : mkToggle('Keep every console message', 'Off: errors and warnings only (less noise)', defaults.consoleLevels === 'all' || mode === 'raw');
-  const secrets = mkToggle('Include cookies and auth headers', 'Off: their values are withheld, names kept', defaults.includeSecrets ?? false);
+  const secrets = mkToggle('Include cookies, auth headers and what I type', 'Off: their values are withheld, names and lengths kept', defaults.includeSecrets ?? false);
 
   const error = h('div', 'error');
   error.hidden = true;
@@ -290,6 +301,7 @@ export function isScanning(): boolean {
 
 export function mountScanner(meta: NetSessionMeta, onStop: () => void, freshPage: boolean): void {
   if (scanEl !== null) return;
+  keepTyped = meta.options.includeSecrets === true;
   const { root: r } = ensureHost();
   const scan = h('div', 'scan');
   scan.append(h('div', 'rim'), h('div', 'grid'), h('div', 'beam'));
@@ -434,6 +446,94 @@ function cssPath(el: Element): string {
   return parts.join(' > ');
 }
 
+// -- sturdy locators (v1.2) ------------------------------------------------
+
+const ROLE_SEL: Record<string, string> = {
+  button: 'button,[role="button"],input[type="button"],input[type="submit"],input[type="reset"]',
+  link: 'a[href],[role="link"]',
+  textbox: 'input:not([type]),input[type="text"],input[type="email"],input[type="search"],input[type="tel"],input[type="url"],input[type="number"],input[type="password"],textarea,[role="textbox"]',
+  checkbox: 'input[type="checkbox"],[role="checkbox"]',
+  radio: 'input[type="radio"],[role="radio"]',
+  combobox: 'select,[role="combobox"]',
+  tab: '[role="tab"]',
+  menuitem: '[role="menuitem"]',
+  option: '[role="option"]',
+  switch: '[role="switch"]',
+};
+
+function roleOf(el: Element): string | null {
+  const explicit = el.getAttribute('role');
+  if (explicit !== null && explicit in ROLE_SEL) return explicit;
+  for (const [role, sel] of Object.entries(ROLE_SEL)) if (el.matches(sel)) return role;
+  return null;
+}
+
+function clean(text: string | null | undefined): string {
+  return (text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function labelText(el: Element): string {
+  if (el.id !== '') {
+    const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+    if (l !== null) return clean(l.textContent);
+  }
+  const wrap = el.closest('label');
+  return wrap !== null ? clean(wrap.textContent) : '';
+}
+
+/** Accessible name, close to what Playwright computes (never a typed value). */
+function nameOf(el: Element): string {
+  const aria = clean(el.getAttribute('aria-label'));
+  if (aria !== '') return aria;
+  const by = el.getAttribute('aria-labelledby');
+  if (by !== null) {
+    const t = clean(by.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? '').join(' '));
+    if (t !== '') return t;
+  }
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+    const l = labelText(el);
+    if (l !== '') return l;
+    if (el instanceof HTMLInputElement && /^(button|submit|reset)$/.test(el.type)) return clean(el.value);
+    return clean(el.getAttribute('title'));
+  }
+  const text = clean((el as HTMLElement).innerText ?? el.textContent);
+  if (text !== '') return text;
+  return clean(el.getAttribute('title') ?? el.querySelector('img[alt]')?.getAttribute('alt'));
+}
+
+function q(text: string): string {
+  return JSON.stringify(text);
+}
+
+const AUTO_ID = /\d{3,}|^:r|^(ember|react|ng-|mui-|radix-|headlessui-)|[a-f0-9]{8,}/i;
+
+export function sturdyLocator(el: Element): string | undefined {
+  for (const attr of ['data-testid', 'data-test-id', 'data-test', 'data-cy', 'data-qa']) {
+    const v = el.getAttribute(attr);
+    if (v !== null && v !== '' && document.querySelectorAll(`[${attr}="${CSS.escape(v)}"]`).length === 1)
+      return attr === 'data-testid' ? `page.getByTestId(${q(v)})` : `page.locator(${q(`[${attr}="${v}"]`)})`;
+  }
+  if (el.id !== '' && !AUTO_ID.test(el.id) && document.querySelectorAll(`#${CSS.escape(el.id)}`).length === 1)
+    return `page.locator(${q(`#${el.id}`)})`;
+  const role = roleOf(el);
+  const name = nameOf(el);
+  if (role !== null && name !== '' && name.length <= 60) {
+    const sel = ROLE_SEL[role] as string;
+    const same = [...document.querySelectorAll(sel)].filter((x) => roleOf(x) === role && nameOf(x) === name && !isPeelUi(x));
+    if (same.length === 1) return `page.getByRole(${q(role)}, { name: ${q(name)}, exact: true })`;
+    const idx = same.indexOf(el);
+    if (same.length > 1 && same.length <= 4 && idx >= 0)
+      return `page.getByRole(${q(role)}, { name: ${q(name)}, exact: true }).nth(${idx})`;
+  }
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    const ph = clean(el.getAttribute('placeholder'));
+    if (ph !== '' && document.querySelectorAll(`[placeholder="${CSS.escape(ph)}"]`).length === 1) return `page.getByPlaceholder(${q(ph)}, { exact: true })`;
+    const name2 = clean(el.getAttribute('name'));
+    if (name2 !== '' && document.querySelectorAll(`[name="${CSS.escape(name2)}"]`).length === 1) return `page.locator(${q(`[name="${name2}"]`)})`;
+  }
+  return undefined;
+}
+
 function labelFor(el: Element): string {
   const tag = el.tagName.toLowerCase();
   const id = el.id !== '' ? `#${el.id}` : '';
@@ -443,10 +543,31 @@ function labelFor(el: Element): string {
   return `${tag}${id}${cls}${text !== '' ? ` "${text}"` : ''}`;
 }
 
+function safePairs(el: Element): { label: string; value: string }[] | undefined {
+  try {
+    const p = labelPairs(el);
+    return p.length > 0 ? p : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeLocator(el: Element): string | undefined {
+  try {
+    return sturdyLocator(el);
+  } catch {
+    return undefined;
+  }
+}
+
 function scrubHtml(el: Element): string {
   let html = el.outerHTML;
   html = html.replace(/<script[\s\S]*?<\/script>/gi, '<script>…</script>').replace(/<style[\s\S]*?<\/style>/gi, '<style>…</style>');
   html = html.replace(/(<input[^>]*type="password"[^>]*?)\svalue="[^"]*"/gi, '$1 value="<withheld>"');
+  if (!keepTyped) {
+    html = html.replace(/(<input\b(?![^>]*type="(?:checkbox|radio|button|submit|hidden|reset)")[^>]*?)\svalue="([^"]*)"/gi, (_m, head: string, v: string) => `${head} value="${maskTyped(v)}"`);
+    html = html.replace(/(<textarea\b[^>]*>)([\s\S]*?)(<\/textarea>)/gi, (_m, a: string, v: string, b: string) => `${a}${maskTyped(v)}${b}`);
+  }
   html = html.replace(/\s(src|href)="data:[^"]{200,}"/gi, ' $1="data:…"');
   html = html.replace(/<svg[\s\S]*?<\/svg>/gi, (m) => (m.length > 400 ? '<svg>…</svg>' : m));
   return html.length > MAX_HTML ? `${html.slice(0, MAX_HTML)}\n<!-- … ${html.length - MAX_HTML} more characters -->` : html;
@@ -457,6 +578,7 @@ function targetOf(el: Element): NetTarget {
   return {
     label: labelFor(el),
     selector: cssPath(el),
+    locator: safeLocator(el),
     role: el.getAttribute('role'),
     text: ((el as HTMLElement).innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 160),
     rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
@@ -480,7 +602,10 @@ function isOurs(el: EventTarget | null): boolean {
 
 function fieldValue(el: Element): string | null {
   if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) {
-    if ((el as HTMLElement).isContentEditable) return ((el as HTMLElement).innerText ?? '').slice(0, 300);
+    if ((el as HTMLElement).isContentEditable) {
+      const text = ((el as HTMLElement).innerText ?? '').slice(0, 300);
+      return keepTyped ? text : maskTyped(text);
+    }
     return null;
   }
   if (el instanceof HTMLInputElement) {
@@ -489,11 +614,80 @@ function fieldValue(el: Element): string | null {
   }
   const marker = `${el.name} ${el.id} ${el.getAttribute('autocomplete') ?? ''}`;
   if (SENSITIVE.test(marker)) return '<withheld>';
+  const typed = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && FREE_TEXT.test(el.type));
+  if (typed && !keepTyped) return maskTyped(el.value);
   return el.value.slice(0, 300);
 }
 
+function fieldFacts(el: Element | null): Partial<NetInteraction> {
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) return {};
+  if (el instanceof HTMLInputElement && (el.type === 'password' || /^(checkbox|radio|button|submit)$/.test(el.type))) return {};
+  if (SENSITIVE.test(`${el.name} ${el.id} ${el.getAttribute('autocomplete') ?? ''}`)) return {};
+  const label = safeName(el) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('name'));
+  return el.value !== '' && label !== '' ? { fieldLabel: label.slice(0, 60), valueHash: valueHash(el.value.trim()) } : {};
+}
+
+function safeName(el: Element): string {
+  try {
+    return nameOf(el);
+  } catch {
+    return '';
+  }
+}
+
+const SHORT_LABEL = /^[^\d\n]{2,40}$/;
+
+/**
+ * v1.2: label/value pairs a region shows, for the OData field map.
+ * Table cells take their column header; "Label: value" layouts take the
+ * label beside them; labelled inputs give a hash of their value only.
+ */
+function labelPairs(root: Element, max = 120): { label: string; value: string }[] {
+  const out: { label: string; value: string }[] = [];
+  const add = (label: string, value: string): void => {
+    const l = clean(label).replace(/[:*]\s*$/, '').trim();
+    const v = clean(value);
+    if (l === '' || v === '' || l === v || v.length > 80 || !SHORT_LABEL.test(l) || out.length >= max) return;
+    out.push({ label: l, value: v });
+  };
+  for (const cell of root.querySelectorAll('td,[role="gridcell"],[role="cell"]')) {
+    if (out.length >= max) break;
+    const row = cell.parentElement;
+    const table = cell.closest('table,[role="grid"],[role="table"]');
+    if (row === null || table === null) continue;
+    const idx = [...row.children].indexOf(cell);
+    const heads = table.querySelectorAll('thead th, [role="columnheader"]');
+    const head = heads[idx];
+    if (head !== undefined) add(head.textContent ?? '', (cell as HTMLElement).innerText ?? cell.textContent ?? '');
+  }
+  for (const dt of root.querySelectorAll('dt,label')) {
+    const next = dt.nextElementSibling;
+    if (next !== null && !(next.querySelector('input,select,textarea'))) add(dt.textContent ?? '', (next as HTMLElement).innerText ?? '');
+  }
+  const leaves = [...root.querySelectorAll('span,p,div,strong,b,a,h3,h4,h5,h6')].filter((e) => e.childElementCount === 0).slice(0, 600);
+  for (const leaf of leaves) {
+    if (out.length >= max) break;
+    const prev = leaf.previousElementSibling;
+    const value = leaf.textContent ?? '';
+    if (prev !== null && prev.childElementCount === 0) {
+      add(prev.textContent ?? '', value);
+      continue;
+    }
+    const parent = leaf.parentElement;
+    const pPrev = parent?.previousElementSibling;
+    if (parent !== null && parent.childElementCount === 1 && pPrev && pPrev.childElementCount === 0) add(pPrev.textContent ?? '', value);
+  }
+  for (const input of root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input,textarea,select')) {
+    const f = fieldFacts(input);
+    if (f.fieldLabel && f.valueHash && out.length < max) out.push({ label: f.fieldLabel, value: `#${f.valueHash}` });
+  }
+  return out;
+}
+
 function pushInteraction(kind: NetInteraction['kind'], el: Element | null, extra: Partial<NetInteraction> = {}): void {
+  const facts = kind === 'input' || kind === 'change' ? fieldFacts(el) : {};
   pendingInteractions.push({
+    ...facts,
     sessionId: '',
     t: Date.now(),
     kind,
@@ -580,6 +774,7 @@ function recordUi(): void {
       text: text.slice(0, MAX_TEXT),
       html: scrubHtml(el),
       pageUrl: location.href,
+      pairs: safePairs(el),
     });
     uiTotal += 1;
   }
@@ -626,8 +821,19 @@ function connect(): void {
   }
 }
 
+/** v1.2: what the screen shows, as label/value pairs (data rendered before recording began is otherwise missed). */
+function snapshotLabels(): void {
+  if (document.body === null) return;
+  const pairs = safePairs(document.body);
+  if (pairs === undefined) return;
+  pendingUi.push({ sessionId: '', t: Date.now(), label: 'labels on screen', selector: LABELS_SELECTOR, text: '', html: '', pageUrl: location.href, pairs });
+}
+
+let snapTimer: ReturnType<typeof setTimeout> | null = null;
+
 function startRecording(freshPage: boolean): void {
   connect();
+  snapTimer = setTimeout(snapshotLabels, 2500);
   if (freshPage) pushInteraction('navigate', null);
   window.addEventListener('click', onClick, true);
   window.addEventListener('input', onInput, true);
@@ -642,6 +848,13 @@ function startRecording(freshPage: boolean): void {
 }
 
 function stopRecording(): void {
+  if (snapTimer !== null) clearTimeout(snapTimer);
+  snapTimer = null;
+  try {
+    snapshotLabels();
+  } catch {
+    // never block a stop
+  }
   window.removeEventListener('click', onClick, true);
   window.removeEventListener('input', onInput, true);
   window.removeEventListener('change', onChange, true);

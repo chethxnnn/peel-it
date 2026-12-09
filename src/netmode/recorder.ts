@@ -1,5 +1,6 @@
 import { matchesRequest, matchesStatus, parseFilter, type ParsedFilter } from './filter';
 import { maskHeaders } from './headers';
+import { odataServiceRoot } from '../analysis/odata';
 import { putCalls, putConsole, putInteractions, putShots, putUiChanges } from './store';
 import {
   NET_INDEX_KEY,
@@ -57,6 +58,9 @@ interface Live {
   shots: number;
   lastShotAt: number;
   console: boolean;
+  /** v1.2: OData service roots seen, and those whose $metadata was loaded. */
+  odataRoots?: Set<string>;
+  odataMeta?: Set<string>;
 }
 
 const live = new Map<number, Live>();
@@ -233,6 +237,11 @@ async function onEvent(s: Live, method: string, p: any, sid: string | null): Pro
       if (typeof p.wallTime === 'number') s.clockOffsetMs = p.wallTime * 1000 - p.timestamp * 1000;
       const url: string = p.request.url;
       if (/^(data|blob|chrome-extension|about):/.test(url)) return;
+      const root = odataServiceRoot(url);
+      if (root !== null) {
+        (s.odataRoots ??= new Set()).add(root);
+        if (/\$metadata\b/.test(url)) (s.odataMeta ??= new Set()).add(root);
+      }
       const existing = s.calls.get(id);
       if (existing !== undefined && p.redirectResponse) {
         const loc = (p.redirectResponse.headers?.location ?? p.redirectResponse.headers?.Location ?? url) as string;
@@ -867,6 +876,32 @@ export async function linkPeel(tabId: number, peel: { jobId: string; at: number;
   return true;
 }
 
+/**
+ * v1.2: an OData app often never loads $metadata (it was cached, or the
+ * app is not UI5). It holds the field labels, types and keys the field
+ * map needs, so Peel It reads it once from the page itself (same origin,
+ * the user's own session, a plain GET) and the recorder records it like
+ * any other call.
+ */
+async function fetchODataMetadata(s: Live): Promise<void> {
+  let pageOrigin = '';
+  try {
+    const tab = await chrome.tabs.get(s.meta.tabId).catch(() => null);
+    pageOrigin = new URL(tab?.url ?? s.meta.pageUrl).origin;
+  } catch {
+    return;
+  }
+  const missing = [...(s.odataRoots ?? [])].filter((r) => !(s.odataMeta ?? new Set()).has(r) && r.startsWith(pageOrigin)).slice(0, 3);
+  for (const root of missing) {
+    const expression = `fetch(${JSON.stringify(`${root}$metadata`)}, { credentials: 'include', headers: { Accept: 'application/xml' } }).then((r) => r.status).catch(() => 0)`;
+    await Promise.race([
+      send(s.meta.tabId, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }).catch(() => undefined),
+      new Promise((r) => setTimeout(r, 5000)),
+    ]);
+  }
+  if (missing.length > 0) await new Promise((r) => setTimeout(r, 300));
+}
+
 export async function stopNetSession(tabId: number, reason: string | null, detach = true): Promise<NetSessionMeta | null> {
   const s = live.get(tabId);
   if (s === undefined || s.stopping) return s?.meta ?? null;
@@ -875,6 +910,7 @@ export async function stopNetSession(tabId: number, reason: string | null, detac
   await chrome.storage.session.set({ [netMetaKey(s.meta.id)]: s.meta });
   // Ask the page for its last interaction batch, then give it a beat.
   await chrome.tabs.sendMessage(tabId, { type: 'peel:net-scan-end' }).catch(() => undefined);
+  await fetchODataMetadata(s);
   await new Promise((r) => setTimeout(r, 450));
   // Calls still open (long polls, open sockets and streams) are kept
   // as they stand at stop time.

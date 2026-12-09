@@ -1,3 +1,4 @@
+import { odataSection } from '../analysis/odata';
 import { linkCalls, type CallLink } from './link';
 import { parseFilter } from './filter';
 import type { NetCall, NetConsole, NetInteraction, NetSessionMeta, NetShot, NetUiChange } from './types';
@@ -17,6 +18,8 @@ export interface NetBundle {
   calls: NetCall[];
   interactions: NetInteraction[];
   ui: NetUiChange[];
+  /** v1.2: screen label snapshots, only for the OData field map. */
+  labels?: NetUiChange[];
   console?: NetConsole[];
   shots?: NetShot[];
 }
@@ -231,6 +234,8 @@ export function renderNetworkMd(bundle: NetBundle, opts: RenderOptions = {}): st
   out.push('');
   out.push(...flowSection(calls));
   out.push('');
+  const odata = odataSection(calls, [...ui, ...(bundle.labels ?? [])], interactions);
+  if (odata !== '') out.push(odata, '');
   if (consoleRows.length > 0) {
     out.push('## D. Console, errors and browser issues');
     out.push('');

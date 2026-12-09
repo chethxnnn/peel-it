@@ -119,6 +119,8 @@ export function collectFetchableScriptUrls(limit = 30): string[] {
     urls.push(raw);
   };
   for (const script of document.scripts) add(script.src);
+  // v1.2: stylesheets too (Tailwind, CSS-in-JS output and design tokens live there).
+  for (const link of document.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"]')) add(link.href);
   for (const entry of performance.getEntriesByType('resource')) {
     const timing = entry as PerformanceResourceTiming;
     let path = '';
@@ -127,7 +129,7 @@ export function collectFetchableScriptUrls(limit = 30): string[] {
     } catch {
       continue;
     }
-    if (timing.initiatorType === 'script' || /\.m?js$/i.test(path)) add(timing.name);
+    if (timing.initiatorType === 'script' || /\.(m?js|css)$/i.test(path)) add(timing.name);
   }
   return urls.slice(0, limit);
 }

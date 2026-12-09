@@ -176,6 +176,8 @@ export interface NetShot {
 export interface NetTarget {
   label: string;
   selector: string;
+  /** v1.2: a sturdy Playwright locator (test id, id, role + name, label, placeholder), when one is unique. */
+  locator?: string | undefined;
   role: string | null;
   text: string;
   rect: { x: number; y: number; width: number; height: number };
@@ -193,6 +195,10 @@ export interface NetInteraction {
   /** Key name for key events. */
   key: string | null;
   pageUrl: string;
+  /** v1.2: the field's accessible label (inputs only). */
+  fieldLabel?: string | undefined;
+  /** v1.2: short hash of the typed value, to match it to a write payload without keeping it. */
+  valueHash?: string | undefined;
 }
 
 /** A part of the page whose content changed (batched mutations). */
@@ -206,7 +212,12 @@ export interface NetUiChange {
   /** Scrubbed outerHTML excerpt of the changed region. */
   html: string;
   pageUrl: string;
+  /** v1.2: label/value pairs shown in the region (table headers, "Label: value" layouts, labelled inputs as #hash). */
+  pairs?: { label: string; value: string }[] | undefined;
 }
+
+/** v1.2: NetUiChange rows with this selector are screen label snapshots, not changes. */
+export const LABELS_SELECTOR = '(labels on screen)';
 
 export const NET_INDEX_KEY = 'peel:net:index';
 export function netMetaKey(id: string): string {

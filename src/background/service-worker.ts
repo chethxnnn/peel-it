@@ -44,6 +44,8 @@ import {
   type RawDeepRecord,
 } from '../deep/shape';
 import { scrubTokenLike } from '../capture/redact';
+import { pickRegionCalls } from '../analysis/region-calls';
+import { loadSession } from '../netmode/store';
 import { deliver, siteOf, textDataUrl } from '../shared/output';
 import { dataUrlBytes, zip } from '../shared/zip';
 import type { TokenSet } from '../design-system/build';
@@ -59,7 +61,7 @@ import {
   startNetSession,
   stopNetSession,
 } from '../netmode/recorder';
-import type { NetInteraction, NetOptions, NetSessionMeta, NetUiChange } from '../netmode/types';
+import { NET_INDEX_KEY, type NetInteraction, type NetOptions, type NetSessionMeta, type NetUiChange } from '../netmode/types';
 
 /**
  * Peel It background service worker.
@@ -276,8 +278,7 @@ async function saveDesign(
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
     const base = `peel-design-${site}-${stamp}`;
     const entries = files.map((f) => ({ name: `${base}/${f.name}`, data: f.dataUrl ? dataUrlBytes(f.dataUrl) : (f.text ?? '') }));
-    const designMd = files.find((f) => f.name === 'DESIGN.md')?.text ?? '';
-    await deliver(textDataUrl(designMd), `${base}-DESIGN.md`, { site, settings });
+    // v1.2: one download (DESIGN.md is inside; the panel copies it directly).
     await deliver(bytesToDataUrl(zip(entries), 'application/zip'), `${base}.zip`, { site, settings });
     const id = `d${Date.now().toString(36)}`;
     const got = await chrome.storage.session.get(DESIGN_INDEX_KEY);
@@ -643,6 +644,36 @@ async function persistJob(job: CaptureJob): Promise<void> {
 }
 
 
+/**
+ * v1.2: give a region capture the real calls of this tab's recording
+ * (running, or ended in the last hour on the same site).
+ */
+async function attachRecordedCalls(job: CaptureJob, tabId: number): Promise<void> {
+  try {
+    let meta: NetSessionMeta | null = activeNetSession(tabId);
+    if (meta === null) {
+      const got = await chrome.storage.session.get(NET_INDEX_KEY);
+      const ids = Array.isArray(got[NET_INDEX_KEY]) ? (got[NET_INDEX_KEY] as string[]) : [];
+      const metas = ids.length > 0 ? await chrome.storage.session.get(ids.map((id) => `peel:net:${id}`)) : {};
+      const host = siteOf(job.evidence.captureFacts.url);
+      const hourAgo = Date.now() - 60 * 60 * 1000;
+      meta =
+        ids
+          .map((id) => metas[`peel:net:${id}`] as NetSessionMeta | undefined)
+          .filter((m): m is NetSessionMeta => m !== undefined && m.tabId === tabId && siteOf(m.pageUrl) === host && Date.parse(m.endedAt ?? m.startedAt) > hourAgo)
+          .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))[0] ?? null;
+    }
+    if (meta === null) return;
+    const data = await loadSession(meta.id);
+    const picked = pickRegionCalls(data.calls, job.evidence.domDigest?.rendered ?? '');
+    if (picked.length === 0) return;
+    job.evidence.networkSummary.recorded = picked;
+    job.evidence.networkSummary.recordedFrom = `${meta.endedAt === null ? 'still running' : 'ended'}, started ${meta.startedAt}, ${data.calls.length} calls`;
+  } catch {
+    // The capture stands without it.
+  }
+}
+
 /** v1.0: the mode a peel was started in, per tab (Peel, Learn, Combined). */
 const captureMode = new Map<number, string>();
 
@@ -658,6 +689,7 @@ async function handleSaveCapture(
   if (tabId !== undefined) captureMode.delete(tabId);
   let markdown: string | null = null;
   let mdFileName: string | null = null;
+  if (tabId !== undefined) await attachRecordedCalls(job, tabId);
   try {
     const generated = generateMagicMd(job.evidence);
     markdown = generated.markdown;
@@ -695,18 +727,28 @@ async function handleSaveCapture(
       const settings = await loadSettings();
       const site = siteOf(job.evidence.captureFacts.url);
       const short = mode === 'learn' ? markdown : compactMagicMd(markdown);
+      // v1.2: one capture, one download. Several files go out as one zip.
+      const parts: { name: string; data: string | Uint8Array; url: () => string }[] = [];
       if (settings.mdLength === 'short' || settings.mdLength === 'both') {
-        await deliver(textDataUrl(short), mdFileName, { site, settings });
+        parts.push({ name: mdFileName, data: short, url: () => textDataUrl(short) });
       }
       if (settings.mdLength === 'full' || (settings.mdLength === 'both' && short !== markdown)) {
-        await deliver(textDataUrl(markdown), settings.mdLength === 'both' ? mdFileName.replace(/\.md$/, '-full.md') : mdFileName, { site, settings });
+        const name = settings.mdLength === 'both' ? mdFileName.replace(/\.md$/, '-full.md') : mdFileName;
+        const md = markdown;
+        parts.push({ name, data: md, url: () => textDataUrl(md) });
       }
       if (settings.extras.includes('evidence')) {
-        await deliver(textDataUrl(JSON.stringify(job.evidence, null, 2), 'application/json'), mdFileName.replace(/\.md$/, '-evidence.json'), { site, settings });
+        const json = JSON.stringify(job.evidence, null, 2);
+        parts.push({ name: mdFileName.replace(/\.md$/, '-evidence.json'), data: json, url: () => textDataUrl(json, 'application/json') });
       }
       if (settings.extras.includes('screenshot') && job.screenshotDataUrl !== null) {
-        await deliver(job.screenshotDataUrl, mdFileName.replace(/\.md$/, '.png'), { site, settings });
+        const shot = job.screenshotDataUrl;
+        parts.push({ name: mdFileName.replace(/\.md$/, '.png'), data: dataUrlBytes(shot), url: () => shot });
       }
+      const only = parts.length === 1 ? parts[0] : undefined;
+      if (only !== undefined) await deliver(only.url(), only.name, { site, settings });
+      else if (parts.length > 1)
+        await deliver(bytesToDataUrl(zip(parts.map((p) => ({ name: p.name, data: p.data }))), 'application/zip'), mdFileName.replace(/\.md$/, '.zip'), { site, settings });
     }
   } catch {
     // Downloads are delivery, not the record: the job is already in

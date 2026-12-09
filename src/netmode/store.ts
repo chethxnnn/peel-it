@@ -1,3 +1,4 @@
+import { LABELS_SELECTOR } from './types';
 import type { NetCall, NetConsole, NetInteraction, NetShot, NetUiChange } from './types';
 
 /**
@@ -71,6 +72,8 @@ export async function loadSession(sessionId: string): Promise<{
   calls: NetCall[];
   interactions: NetInteraction[];
   ui: NetUiChange[];
+  /** v1.2: label/value snapshots of the screen (for the OData field map), kept apart from UI changes. */
+  labels: NetUiChange[];
   console: NetConsole[];
   shots: NetShot[];
 }> {
@@ -86,7 +89,8 @@ export async function loadSession(sessionId: string): Promise<{
   ui.sort((a, b) => a.t - b.t);
   consoleRows.sort((a, b) => a.t - b.t);
   shots.sort((a, b) => a.t - b.t);
-  return { calls, interactions, ui, console: consoleRows, shots };
+  const labels = ui.filter((u) => u.selector === LABELS_SELECTOR);
+  return { calls, interactions, ui: ui.filter((u) => u.selector !== LABELS_SELECTOR), labels, console: consoleRows, shots };
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

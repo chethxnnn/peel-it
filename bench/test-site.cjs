@@ -39,6 +39,17 @@ http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   if (u.pathname === '/') { res.writeHead(200, {'content-type':'text/html','set-cookie':'sid=abc123; Path=/'}); return res.end(page); }
   if (u.pathname === '/about') { res.writeHead(200, {'content-type':'text/html'}); return res.end(page.replace('<h1>Acme Shop</h1>', '<h1>About Acme</h1><p class="muted" style="margin:32px 0">Since 2009.</p>')); }
+  if (u.pathname === '/odata') { res.writeHead(200, {'content-type':'text/html'}); return res.end(`<!doctype html><html><body><h1>Orders</h1>
+<table><thead><tr><th>Order No.</th><th>Status</th><th>Plant</th></tr></thead><tbody id="rows"></tbody></table>
+<label for="rm">Delivery note</label><input id="rm" placeholder="Note">
+<button type="button" id="save-btn-${Date.now()}" onclick="save()">Save</button>
+<script>
+fetch('/sap/opu/odata/sap/ZDEMO_SRV/OrderSet?$format=json').then(r=>r.json()).then(j=>{document.getElementById('rows').innerHTML=j.d.results.map(o=>'<tr><td>'+o.OrderId+'</td><td>'+o.Status+'</td><td>'+o.Plant+'</td></tr>').join('');});
+function save(){fetch("/sap/opu/odata/sap/ZDEMO_SRV/OrderSet('ORD-0001')",{method:'POST',headers:{'x-http-method':'MERGE','content-type':'application/json'},body:JSON.stringify({Remark:document.getElementById('rm').value})});}
+</script></body></html>`); }
+  if (u.pathname === '/sap/opu/odata/sap/ZDEMO_SRV/$metadata') { res.writeHead(200, {'content-type':'application/xml'}); return res.end('<edmx:Edmx><Schema Namespace="ZDEMO"><EntityType Name="Order"><Key><PropertyRef Name="OrderId"/></Key><Property Name="OrderId" Type="Edm.String" sap:label="Order Number"/><Property Name="Status" Type="Edm.String" sap:label="Order Status"/><Property Name="Plant" Type="Edm.String" sap:label="Plant"/><Property Name="Remark" Type="Edm.String" sap:label="Remark"/><Property Name="Internal" Type="Edm.String"/></EntityType></Schema></edmx:Edmx>'); }
+  if (u.pathname === '/sap/opu/odata/sap/ZDEMO_SRV/OrderSet') return json(res, 200, { d: { results: [ { __metadata: { type: 'ZDEMO.Order' }, OrderId: 'ORD-0001', Status: 'Open', Plant: 'PL01', Remark: '', Internal: 'zz' }, { __metadata: { type: 'ZDEMO.Order' }, OrderId: 'ORD-0002', Status: 'Shipped', Plant: 'PL02', Remark: '', Internal: 'yy' } ] } });
+  if (u.pathname.startsWith("/sap/opu/odata/sap/ZDEMO_SRV/OrderSet(")) { res.writeHead(204); return res.end(); }
   if (u.pathname === '/api/login') return json(res, 200, { accessToken: 'eyJhbGciOiJIUzI1NiJ9.eyJ1IjoiZGVtbyJ9.sig123456789', user: { id: 42 } });
   if (u.pathname === '/api/search') return json(res, 200, { items: [{ id: 1, name: 'Blue running shoes', price: 12900 }, { id: 2, name: 'Blue cap', price: 1900 }] });
   if (u.pathname === '/api/cart') { let b=''; req.on('data',d=>b+=d); req.on('end',()=>json(res, 500, { error: 'Inventory service timeout' })); return; }

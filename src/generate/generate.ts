@@ -1,3 +1,4 @@
+import { renderRegionCalls } from '../analysis/region-calls';
 import type {
   Evidence,
   IntentProfile,
@@ -290,6 +291,9 @@ const NETWORK_ENTRY_CAP = 30;
 function renderNetworkSummary(evidence: Evidence): string {
   const summary = evidence.networkSummary;
   const lines: string[] = [];
+  if (summary.recorded !== undefined && summary.recorded.length > 0) {
+    lines.push(renderRegionCalls(summary.recorded, summary.recordedFrom ?? 'recording'), '', '**Resource timing** (whole page lifetime, no methods or bodies):', '');
+  }
   lines.push(
     `- Requests seen: ${summary.totalRequestsSeen} in total; the ${Math.min(NETWORK_ENTRY_CAP, summary.entries.length)} longest of ${summary.entries.length} recorded entries are listed below.`,
   );

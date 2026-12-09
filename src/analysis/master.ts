@@ -1,3 +1,4 @@
+import { odataSection } from './odata';
 import { bodyValues } from '../netmode/link';
 import { renderNetworkMd } from '../netmode/render';
 import { renderDebugMd } from '../netmode/render-debug';
@@ -142,6 +143,8 @@ export function renderShortReport(bundle: NetBundle, peels: LinkedPeel[]): strin
       if (sec) L.push(sec, '');
     }
   }
+  const odata = odataSection(bundle.calls, [...bundle.ui, ...(bundle.labels ?? [])], bundle.interactions);
+  if (odata !== '') L.push(odata, '');
   if (peels.length > 0) L.push(...part3(bundle, peels));
   return L.join('\n');
 }
@@ -161,6 +164,9 @@ export function renderMasterMd(bundle: NetBundle, peels: LinkedPeel[]): string {
     '',
   );
   L.push('## Contents', '', '1. [Part 1: The recording](#part-1-the-recording)', '2. [Part 2: Components](#part-2-components)', '3. [Part 3: Where each component gets its data](#part-3-where-each-component-gets-its-data)', '');
+
+  const odata = odataSection(bundle.calls, [...bundle.ui, ...(bundle.labels ?? [])], bundle.interactions);
+  if (odata !== '') L.push(odata, '');
 
   L.push(...part3(bundle, peels));
 

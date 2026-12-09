@@ -1,3 +1,4 @@
+import { prettyRadius } from '../shared/radius';
 import type { Rect } from '../content/geometry';
 import {
   composedContains,
@@ -136,7 +137,7 @@ function toMeasured(el: HTMLElement, rect: DOMRect): MeasuredElement {
     color: style.color,
     backgroundColor: style.backgroundColor,
     display: style.display,
-    borderRadius: style.borderRadius,
+    borderRadius: prettyRadius(style.borderRadius),
     boxShadow: style.boxShadow,
     paddingPx: [
       parsePx(style.paddingTop),

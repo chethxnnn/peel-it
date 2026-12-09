@@ -261,6 +261,33 @@ export function toPostman(meta: NetSessionMeta, calls: NetCall[]): string {
 
 // -- TypeScript ---------------------------------------------------------------
 
+/** The first meaningful label of a host: "api" for api.shop.com, "por63a50a6f" for a long app host. */
+function hostTag(origin: string): string {
+  try {
+    const labels = new URL(origin).hostname.split('.');
+    const first = labels[0] ?? '';
+    const tail = first.split('-').filter(Boolean).pop() ?? first;
+    return tail.length > 0 ? tail : 'host';
+  } catch {
+    return 'host';
+  }
+}
+
+/**
+ * v1.2: one type name per endpoint. The same path on two hosts (an app
+ * shell and its micro-frontend both loading /appconfig.json) got the same
+ * name and the file did not compile; the host now tells them apart.
+ */
+export function uniqueTypeName(base: string, origin: string, used: Set<string>): string {
+  const key = (n: string): string => pascal(`${n} response`).toLowerCase();
+  let name = base;
+  if (used.has(key(name)) && origin !== '') name = `${base} ${hostTag(origin)}`;
+  let n = 2;
+  while (used.has(key(name))) name = `${base} ${n++}`;
+  used.add(key(name));
+  return name;
+}
+
 export function toTypes(meta: NetSessionMeta, calls: NetCall[]): string {
   const eps = buildApiMap(calls, meta.pageUrl, true);
   const out: string[] = [
@@ -270,8 +297,9 @@ export function toTypes(meta: NetSessionMeta, calls: NetCall[]): string {
     '',
   ];
   const zod: string[] = ["import { z } from 'zod';", ''];
+  const used = new Set<string>();
   for (const ep of eps) {
-    const name = ep.operation ? `${ep.operation.name}` : `${ep.method.toLowerCase()} ${ep.template}`;
+    const name = uniqueTypeName(ep.operation ? `${ep.operation.name}` : `${ep.method.toLowerCase()} ${ep.template}`, ep.origin, used);
     if (ep.requestSchema && ep.method !== 'GET') {
       out.push(`// ${endpointLabel(ep)} - request`);
       out.push(toTypeScript(`${name} request`, ep.requestSchema));
@@ -290,6 +318,16 @@ export function toTypes(meta: NetSessionMeta, calls: NetCall[]): string {
 
 // -- Playwright repro -----------------------------------------------------------
 
+/** A waitForURL glob without the query (OAuth state, nonces and codes change every run). */
+export function urlGlob(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.search !== '' || u.hash !== '' ? `${u.origin}${u.pathname}**` : `${u.origin}${u.pathname}`;
+  } catch {
+    return url;
+  }
+}
+
 function selectorFor(i: NetInteraction): string | null {
   const t = i.target;
   if (!t) return null;
@@ -302,7 +340,9 @@ export function toPlaywright(meta: NetSessionMeta, interactions: NetInteraction[
     '',
     `// Repro recorded by Peel It on ${meta.startedAt}`,
     `// Page: ${meta.pageUrl}`,
-    '// Selectors come from the recording; review any that look brittle (nth-of-type chains).',
+    '// Locators prefer test ids, ids, roles with names, labels and placeholders. Any page.locator(css) line',
+    '// had nothing sturdier to hold on to: give that element a data-testid and it will be picked up next time.',
+    '// Typed values are withheld unless recorded with "what I type" on: set PEEL_INPUT_n (and PEEL_SECRET) to replay them.',
     '',
     `test(${JSON.stringify(`repro: ${meta.title || meta.pageUrl}`.slice(0, 100))}, async ({ page }) => {`,
     `  const errors: string[] = [];`,
@@ -315,6 +355,7 @@ export function toPlaywright(meta: NetSessionMeta, interactions: NetInteraction[
     ...marks.map((m) => ({ t: m.t, mark: m })),
   ].sort((a, b) => a.t - b.t);
   let lastUrl = meta.pageUrl;
+  let typedN = 0;
   for (const e of events) {
     if ('mark' in e && e.mark) {
       lines.push(`  // BUG MARKED here${e.mark.note ? `: ${e.mark.note.replace(/\n/g, ' ')}` : ''}`);
@@ -323,16 +364,20 @@ export function toPlaywright(meta: NetSessionMeta, interactions: NetInteraction[
     const i = (e as { i: NetInteraction }).i;
     const sel = selectorFor(i);
     if (i.kind === 'navigate') {
-      if (i.pageUrl !== lastUrl) lines.push(`  await page.waitForURL(${JSON.stringify(i.pageUrl)});`);
+      if (i.pageUrl !== lastUrl) lines.push(`  await page.waitForURL(${JSON.stringify(urlGlob(i.pageUrl))});`);
       lastUrl = i.pageUrl;
       continue;
     }
     if (!sel) continue;
-    const loc = `page.locator(${JSON.stringify(sel)})`;
+    const loc = i.target?.locator ?? `page.locator(${JSON.stringify(sel)})`;
     if (i.kind === 'click') lines.push(`  await ${loc}.click();`);
     else if (i.kind === 'input' || i.kind === 'change') {
       if (i.value === null) continue;
       if (i.value === '<withheld>') lines.push(`  await ${loc}.fill(process.env.PEEL_SECRET ?? ''); // value withheld at record time`);
+      else if (/^<typed: \d+ chars>$/.test(i.value)) {
+        const env = `PEEL_INPUT_${++typedN}`;
+        lines.push(`  await ${loc}.fill(process.env.${env} ?? ''); // ${i.value.slice(1, -1)} withheld at record time`);
+      }
       else if (i.value === 'checked' || i.value === 'unchecked') lines.push(`  await ${loc}.setChecked(${i.value === 'checked'});`);
       else if (i.target?.label.startsWith('select')) lines.push(`  await ${loc}.selectOption(${JSON.stringify(i.value)});`);
       else lines.push(`  await ${loc}.fill(${JSON.stringify(i.value)});`);
@@ -340,5 +385,6 @@ export function toPlaywright(meta: NetSessionMeta, interactions: NetInteraction[
     // submit follows from the click / Enter that caused it
   }
   lines.push('  expect(errors, errors.join("\\n")).toEqual([]);', '});', '');
-  return lines.join('\n');
+  // A field filled twice in a row with the same value is one step.
+  return lines.filter((l, n) => !(n > 0 && l === lines[n - 1] && l.includes('.fill('))).join('\n');
 }
